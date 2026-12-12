@@ -9,15 +9,11 @@ const crypto = require("crypto");
 for (const file of [".env.local", ".env"]) {
   if (fs.existsSync(path.join(__dirname, file))) process.loadEnvFile(path.join(__dirname, file));
 }
-const db = require("./db");
 const { handleAuthRoute, getNeonAuthSession } = require("./lib/neon-auth");
 const { createAccountLinkingService } = require("./lib/account-linking");
 const adminAccess = require("./lib/admin-access");
 const { adminAuthUserIds } = adminAccess;
 const { isTrustedWrite, retryAfter } = require("./lib/request-policy");
-const { getSmsConfig } = require("./lib/sms");
-
-getSmsConfig(); // Reject invalid SMS modes before accepting requests.
 const { subscriptionState } = require("./lib/subscriptions");
 const { migrationState } = require("./lib/db-health");
 const places = require("./lib/places");
@@ -372,8 +368,6 @@ async function currentUser(authSession) {
   );
   return result.rows[0] || null;
 }
-
-const accountLinking = createAccountLinkingService({ db });
 
 let realtimeServerPromise;
 
@@ -1858,9 +1852,14 @@ route("GET", "/api/admin/risk", async ({ user }) => {
 
 /* -------------------------------- server -------------------------------- */
 
+// All paths share one Vercel function. Load the database only for API calls.
+let db;
+let accountLinking;
 let dbInitPromise;
-function ensureDb() {
+async function ensureDb() {
   if (!dbInitPromise) {
+    db = require("./db");
+    accountLinking = createAccountLinkingService({ db });
     dbInitPromise = db.init().catch(err => {
       dbInitPromise = null;
       throw err;
@@ -1880,7 +1879,8 @@ const requestHandler = async (req, res) => {
   } catch {
     return sendJson(res, 400, { error: "Malformed request URL." });
   }
-  if (pathname.startsWith("/api/") && !["GET", "HEAD", "OPTIONS"].includes(req.method) && !isTrustedWrite(req)) {
+  if (!pathname.startsWith("/api/")) return serveStatic(req, res, pathname);
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !isTrustedWrite(req)) {
     return sendJson(res, 403, { error: "Cross-site request rejected." });
   }
 
@@ -1891,7 +1891,9 @@ const requestHandler = async (req, res) => {
       res.setHeader("Retry-After", String(delay));
       return sendJson(res, 429, { error: "Too many attempts. Please try again later." });
     }
-  } catch {
+  } catch (error) {
+    console.error("[api] Database or rate-limit initialization failed.",
+      process.env.DATABASE_URL ? error.code || "DB_UNAVAILABLE" : "DATABASE_URL is not set.");
     return sendJson(res, 503, { error: "Service temporarily unavailable." });
   }
 
@@ -1908,40 +1910,39 @@ const requestHandler = async (req, res) => {
     return;
   }
 
-  if (pathname.startsWith("/api/")) {
-    try {
-      const matched = matchRoute(req.method, pathname);
-      if (!matched) return sendJson(res, 404, { error: "Unknown API route." });
+  try {
+    const matched = matchRoute(req.method, pathname);
+    if (!matched) return sendJson(res, 404, { error: "Unknown API route." });
 
-      const authSession = ["/api/health", "/api/admin/logout"].includes(pathname) ? null : await getNeonAuthSession(req);
-      const authUser = authSession?.user || null;
-      const profileUser = authSession ? await currentUser(authSession) : null;
-      // Check every admin profile, including on shared routes such as state and GPS.
-      const applicationReviewRoute = req.method === "PATCH" && /^\/api\/applications\/[^/]+$/.test(pathname);
-      const isAdminRoute = pathname.startsWith("/api/admin/") || applicationReviewRoute;
-      let user = profileUser;
-      if (profileUser?.role === "admin") {
-        if (!await adminAccess.authorized(db, req, authSession, profileUser)) user = null;
-      } else if (isAdminRoute) {
-        user = null;
-      }
-      const publicRoutes = ["/api/health", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify", "/api/auth/link/admin", "/api/auth/lookup", "/api/admin/login", "/api/admin/logout", "/api/admin/session"];
-      if (!user && !publicRoutes.includes(pathname)) {
-        return sendJson(res, 401, { error: "Please sign in with your GoRide account." });
-      }
-
-      const body = ["POST", "PATCH", "PUT"].includes(req.method) ? await readBody(req) : {};
-      const result = await matched.handler({ req, res, params: matched.params, body, user, authUser, authSession });
-      if (result !== undefined && !res.writableEnded) sendJson(res, 200, result);
-    } catch (err) {
-      if (res.writableEnded) return;
-      const status = err instanceof HttpError || Number.isInteger(err.status) ? err.status : 500;
-      if (status === 500) console.error(`${req.method} ${pathname} failed:`, err.message);
-      sendJson(res, status, { error: status === 500 ? "Something went wrong on the server." : err.message });
+    const authSession = ["/api/health", "/api/admin/logout"].includes(pathname) ? null : await getNeonAuthSession(req);
+    const authUser = authSession?.user || null;
+    const profileUser = authSession ? await currentUser(authSession) : null;
+    // Check every admin profile, including on shared routes such as state and GPS.
+    const applicationReviewRoute = req.method === "PATCH" && /^\/api\/applications\/[^/]+$/.test(pathname);
+    const isAdminRoute = pathname.startsWith("/api/admin/") || applicationReviewRoute;
+    let user = profileUser;
+    if (profileUser?.role === "admin") {
+      if (!await adminAccess.authorized(db, req, authSession, profileUser)) user = null;
+    } else if (isAdminRoute) {
+      user = null;
     }
-    return;
-  }
+    const publicRoutes = ["/api/health", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify", "/api/auth/link/admin", "/api/auth/lookup", "/api/admin/login", "/api/admin/logout", "/api/admin/session"];
+    if (!user && !publicRoutes.includes(pathname)) {
+      return sendJson(res, 401, { error: "Please sign in with your GoRide account." });
+    }
 
+    const body = ["POST", "PATCH", "PUT"].includes(req.method) ? await readBody(req) : {};
+    const result = await matched.handler({ req, res, params: matched.params, body, user, authUser, authSession });
+    if (result !== undefined && !res.writableEnded) sendJson(res, 200, result);
+  } catch (err) {
+    if (res.writableEnded) return;
+    const status = err instanceof HttpError || Number.isInteger(err.status) ? err.status : 500;
+    if (status === 500) console.error(`${req.method} ${pathname} failed:`, err.message);
+    sendJson(res, status, { error: status === 500 ? "Something went wrong on the server." : err.message });
+  }
+};
+
+function serveStatic(req, res, pathname) {
   if (pathname.includes("\u0000")) {
     res.writeHead(400, { "Content-Type": "text/plain" });
     return res.end("Bad request");
@@ -1978,16 +1979,15 @@ const requestHandler = async (req, res) => {
       res.end(data);
     });
   });
-};
-
-const server = http.createServer(requestHandler);
+}
 
 // Export for Vercel serverless functions
 module.exports = requestHandler;
 
 // Local development: initialize DB and listen
 if (require.main === module) {
-  db.init()
+  const server = http.createServer(requestHandler);
+  ensureDb()
     .then(() => {
       server.listen(PORT, HOST, () => {
         console.log(`GoRide running at http://localhost:${PORT} (Postgres connected)`);

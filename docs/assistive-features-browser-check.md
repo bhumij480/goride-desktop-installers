@@ -58,7 +58,7 @@ second driver (fraud).
 
 ## 5. Boot the auth stand-in and the app
 
-Two terminals:
+Use a disposable authenticator key for this check. In the app terminal set `LOCAL_ADMIN_TOTP_JSON` to a JSON object mapping `dev-admin-0001` to that key as described in the README. Start the two servers in separate terminals.
 
 ```bash
 DEV_AUTH_PORT=5599 node scripts/dev-auth-stub.js
@@ -68,9 +68,8 @@ DEV_AUTH_PORT=5599 node scripts/dev-auth-stub.js
 APP_PORT=3311 HOST=127.0.0.1 \
 NEON_AUTH_BASE_URL="http://127.0.0.1:5599" \
 NEON_AUTH_COOKIE_SECRET="dev-verification-cookie-secret-000000000" \
-GORIDE_ADMIN_SESSION_SECRET="dev-verification-admin-secret-000000000" \
-GORIDE_ADMIN_NAME="Probe Admin" GORIDE_ADMIN_NUMBER=9000 \
-GORIDE_ADMIN_PASSWORD="probe-only-password" \
+NODE_ENV=test GORIDE_ADMIN_AUTH_USER_IDS=dev-admin-0001 \
+GORIDE_ADMIN_TOTP_SECRETS="$LOCAL_ADMIN_TOTP_JSON" \
 DATABASE_URL="$DATABASE_URL" DATABASE_URL_UNPOOLED="$DATABASE_URL" \
 node server.js
 ```
@@ -85,7 +84,7 @@ behaviour verifies. No environment values are written to `.env`.
 | --- | --- | --- |
 | Passenger | `http://127.0.0.1:3311/auth.html` → `passenger@goride.test`, any 8+ char password | booking assistant, pickup suggestions, ETA, help widget |
 | Driver | same page → `driver@goride.test` | earnings coach panel, document checker in the application dialog |
-| Admin | `http://127.0.0.1:3311/admin` → name `Probe Admin`, number `9000`, password `probe-only-password` | driver matching, demand forecast, risk & safety |
+| Admin | `http://127.0.0.1:3311/admin` → `admin@goride.test`, any local test password and a current authenticator code | driver matching, demand forecast, risk & safety |
 
 Admin matching: ride ID `DEV-RIDE-MATCH`. Safety scan: ride ID `DEV-RIDE-SAFETY`
 (then reload the Risk & safety tab to see the stored events).

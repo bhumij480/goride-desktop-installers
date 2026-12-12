@@ -60,6 +60,14 @@ test("admin linking is allowlist-only and excluded from phone OTP", () => {
 });
 
 
+test("disabled SMS fails uniformly before looking up whether a phone exists", async () => {
+  for (const env of [{}, { SMS_PROVIDER: "kusha" }]) {
+    const linking = createAccountLinkingService({ db: {}, env });
+    await assert.rejects(linking.request({ authUser: { id: "test" }, phone: "9841234567" }),
+      { status: 503, code: "SMS_UNAVAILABLE" });
+  }
+});
+
 test("admin-link failures roll back an unfinished database transaction", async () => {
   const statements = [];
   const client = {

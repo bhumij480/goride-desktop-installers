@@ -36,13 +36,15 @@
     <form id="adminLoginForm" class="admin-login-card">
       <span class="brand"><img class="brand-wordmark" src="/brand/goride-wordmark.svg" alt="GoRiDE" width="122" height="30"></span>
       <h1>GoRide Admin Portal</h1>
-      <p>Authorized staff access only. Sign in with your administrator credentials.</p>
-      <label for="adminName">Administrator name</label>
-      <input id="adminName" name="name" type="text" autocomplete="username" minlength="2" maxlength="80" required>
-      <label for="adminNumber">Admin number</label>
-      <input id="adminNumber" name="adminNumber" type="text" inputmode="numeric" autocomplete="off" maxlength="30" required>
+      <p>Sign in with your verified staff email and authenticator app.</p>
+      <label for="adminEmail">Staff email</label>
+      <input id="adminEmail" name="email" type="email" autocomplete="username" required>
       <label for="adminPassword">Password</label>
       <input id="adminPassword" name="password" type="password" autocomplete="current-password" maxlength="200" required>
+      <label for="adminCode">Authenticator code</label>
+      <input id="adminCode" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      <label for="adminPhone">Contact phone for first sign-in</label>
+      <input id="adminPhone" name="phone" type="tel" autocomplete="tel" maxlength="30">
       <button id="adminLoginSubmit" class="primary-btn btn-lg" type="submit">Sign in securely</button>
       <div id="adminLoginMessage" role="status" aria-live="polite"></div>
     </form>
@@ -196,29 +198,27 @@
   <script src="admin-console.js"></script>
   <script src="assistive-features.js"></script>
   <script>
-    (async () => {
-      try {
-        const response = await fetch("/api/admin/session", { credentials: "same-origin", cache: "no-store" });
-        const session = await response.json().catch(() => ({}));
-        if (response.ok && session.user?.role === "admin") {
-          document.body.classList.add("admin-authenticated");
-          document.dispatchEvent(new CustomEvent("goride:authenticated", { detail: { role: "admin" } }));
-        }
-      } catch {}
-    })();
     document.getElementById("adminLoginForm").addEventListener("submit", async event => {
       event.preventDefault();
       const button = document.getElementById("adminLoginSubmit");
       const message = document.getElementById("adminLoginMessage");
       button.disabled = true; message.textContent = "";
       try {
+        const signIn = await fetch("/api/auth/neon/sign-in/email", {
+          method: "POST", credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: document.getElementById("adminEmail").value.trim(),
+            password: document.getElementById("adminPassword").value
+          })
+        });
+        if (!signIn.ok) throw new Error("Staff sign-in failed. Check your email and password.");
         const response = await fetch("/api/admin/login", {
           method: "POST", credentials: "same-origin",
-          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            name: document.getElementById("adminName").value.trim(),
-            adminNumber: document.getElementById("adminNumber").value.trim(),
-            password: document.getElementById("adminPassword").value
+            code: document.getElementById("adminCode").value.trim(),
+            phone: document.getElementById("adminPhone").value.trim()
           })
         });
         const result = await response.json().catch(() => ({}));
@@ -227,10 +227,6 @@
       } catch (error) {
         message.textContent = error.message || "Sign-in failed. Please try again.";
       } finally { button.disabled = false; }
-    });
-    document.getElementById("signOutBtn")?.addEventListener("click", async () => {
-      try { await fetch("/api/admin/logout", { method: "POST", credentials: "same-origin" }); } catch {}
-      location.reload();
     });
   </script>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" integrity="sha384-SYKAG6cglRMN0RVvhNeBY0r3FYKNOJtznwA0v7B5Vp9tr31xAHsZC0DqkQ/pZDmj" crossorigin="anonymous"></script>

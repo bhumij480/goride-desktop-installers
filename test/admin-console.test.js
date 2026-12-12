@@ -41,11 +41,13 @@ test("admin console escapes displayed values and calls the protected API", () =>
 });
 
 
-test("admin login requires the configured three-part admin credential", () => {
-  assert.match(page, /id="adminName" name="name" type="text"/);
-  assert.match(page, /id="adminNumber" name="adminNumber" type="text"/);
-  assert.match(page, /id="adminPassword" name="password" type="password"/);
-  assert.match(page, /fetch\("\/api\/admin\/login"/);
-  assert.match(page, /name: document\.getElementById\("adminName"\)\.value\.trim\(\)/);
-  assert.match(page, /adminNumber: document\.getElementById\("adminNumber"\)\.value\.trim\(\)/);
+test("staff sign in with Neon Auth and submit a separate authenticator code", () => {
+  assert.ok(page.includes('id="adminEmail"'));
+  assert.ok(page.includes('id="adminPassword"'));
+  assert.ok(page.includes('id="adminCode"'));
+  const signIn = page.indexOf('fetch("/api/auth/neon/sign-in/email"');
+  const verify = page.indexOf('fetch("/api/admin/login"');
+  assert.ok(signIn >= 0 && verify > signIn);
+  assert.ok(page.slice(verify).includes('code: document.getElementById("adminCode")'));
+  assert.doesNotMatch(page.slice(verify), /adminNumber|adminPassword/);
 });

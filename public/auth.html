@@ -224,6 +224,10 @@
         location.replace("/");
         return { ...result, redirected: true };
       }
+      if (result.adminRequired) {
+        location.replace("/admin");
+        return { ...result, redirected: true };
+      }
       if (result.profileRequired && result.authUser) showProfile(result.authUser);
       return result;
     }
@@ -417,10 +421,6 @@
         $("linkVerifyForm").classList.remove("hidden");
         $("linkCode").focus();
         showMessage(result.message, "ok");
-        if (result.debugOtp) {
-          $("linkCode").value = result.debugOtp;
-          showMessage("Development-only mock OTP: " + result.debugOtp + ". This code is never returned in production.", "ok");
-        }
       } catch (error) {
         showMessage(error.message, "error");
       } finally {

@@ -7,10 +7,8 @@
  * request is therefore authenticated the way production authenticates it, with
  * no production secret and no production database.
  *
- * Proves, in order:
- *   1. POST /api/auth/link/admin without a session is rejected (401).
- *   2. An authenticated admin request to the same route succeeds (200).
- *   3. The resulting admin_action_log rows are read back from Postgres.
+ * Exercises MFA, access removal, audit attribution, shared limits and logout
+ * across independent app processes. Use a fresh migrated database per run.
  *
  * Usage: DATABASE_URL=postgresql://...@127.0.0.1:PORT/db npm run e2e:admin-audit
  */
@@ -19,11 +17,10 @@ const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { Client } = require("pg");
 
-const COOKIE_SECRET = "local-e2e-cookie-secret-0123456789abcdef";
-const ADMIN_SECRET = "local-e2e-admin-session-secret-0123456789";
+const assert = require("node:assert/strict");
+const { Secret, TOTP } = require("otpauth");
+const COOKIE_SECRET = crypto.randomBytes(32).toString("hex");
 const ADMIN_NAME = "Local E2E Admin";
-const ADMIN_NUMBER = "1000";
-const ADMIN_PASSWORD = "local-e2e-admin-password";
 
 function fail(message, detail) {
   console.error("admin audit E2E failed:", message);
@@ -45,10 +42,11 @@ function listen(server) {
   return new Promise(resolve => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
 }
 
-async function request(port, path, { method = "GET", body, cookie } = {}) {
+async function request(port, path, { method = "GET", body, cookie, origin = "http://127.0.0.1:" + port } = {}) {
   const response = await fetch(`http://127.0.0.1:${port}${path}`, {
     method,
     headers: {
+      ...(origin ? { Origin: origin } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}),
       ...(cookie ? { Cookie: cookie } : {})
     },
@@ -88,7 +86,7 @@ async function mintSessionCookie(authUserId) {
     },
     user: {
       id: authUserId,
-      email: "local.e2e.admin@goride.test",
+      email: authUserId + "@goride.test",
       emailVerified: true,
       name: ADMIN_NAME,
       createdAt: now.toISOString(),
@@ -109,6 +107,9 @@ async function mintSessionCookie(authUserId) {
 async function main() {
   const databaseUrl = assertLoopback(process.env.DATABASE_URL, "DATABASE_URL");
   const authUserId = crypto.randomUUID();
+  const otherId = crypto.randomUUID();
+  const first = new TOTP({ secret: new Secret({ size: 20 }) });
+  const second = new TOTP({ secret: new Secret({ size: 20 }) });
 
   // Local Neon Auth stand-in: reports "no session" for any unsigned request.
   const authStub = http.createServer((req, res) => {
@@ -117,37 +118,59 @@ async function main() {
   });
   const authPort = await listen(authStub);
 
-  const port = 3200 + Math.floor(Math.random() * 200);
-  const child = spawn(process.execPath, ["server.js"], {
-    cwd: `${__dirname}/..`,
-    env: {
-      ...process.env,
-      HOST: "127.0.0.1",
-      APP_PORT: String(port),
-      DATABASE_URL: databaseUrl,
-      DATABASE_URL_UNPOOLED: databaseUrl,
-      NEON_AUTH_BASE_URL: `http://127.0.0.1:${authPort}`,
-      NEON_AUTH_COOKIE_SECRET: COOKIE_SECRET,
-      GORIDE_ADMIN_SESSION_SECRET: ADMIN_SECRET,
-      GORIDE_ADMIN_NAME: ADMIN_NAME,
-      GORIDE_ADMIN_NUMBER: ADMIN_NUMBER,
-      GORIDE_ADMIN_PASSWORD: ADMIN_PASSWORD,
-      GORIDE_ADMIN_AUTH_USER_IDS: authUserId
-    },
-    stdio: ["ignore", "pipe", "pipe"]
-  });
+  const children = [];
   let serverLog = "";
-  child.stdout.on("data", chunk => { serverLog += chunk.toString(); });
-  child.stderr.on("data", chunk => { serverLog += chunk.toString(); });
-
+  async function launch(allowed) {
+    const socket = http.createServer();
+    const port = await listen(socket);
+    await new Promise(resolve => socket.close(resolve));
+    const child = spawn(process.execPath, ["server.js"], {
+      cwd: __dirname + "/..",
+      env: {
+        ...process.env,
+        NODE_ENV: "test", HOST: "127.0.0.1", APP_PORT: String(port),
+        SEED_ADMIN: "false", ALLOW_DEMO_SEED: "false", SMS_PROVIDER: "mock",
+        DATABASE_URL: databaseUrl, DATABASE_URL_UNPOOLED: databaseUrl,
+        NEON_AUTH_BASE_URL: "http://127.0.0.1:" + authPort,
+        NEON_AUTH_COOKIE_SECRET: COOKIE_SECRET,
+        GORIDE_PUBLIC_ORIGIN: "http://127.0.0.1:" + port,
+        GORIDE_TRUSTED_PROXIES: "",
+        GORIDE_ADMIN_AUTH_USER_IDS: allowed.join(","),
+        GORIDE_ADMIN_TOTP_SECRETS: JSON.stringify({
+          [authUserId]: first.secret.base32, [otherId]: second.secret.base32
+        })
+      },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    children.push(child);
+    child.stdout.on("data", chunk => { serverLog += chunk.toString(); });
+    child.stderr.on("data", chunk => { serverLog += chunk.toString(); });
+    await waitForHealth(port);
+    return port;
+  }
   const stop = () => {
-    child.kill();
+    for (const child of children) child.kill();
     authStub.close();
   };
-  process.on("exit", () => { try { child.kill(); } catch { /* already gone */ } });
+  process.on("exit", stop);
 
   try {
-    await waitForHealth(port);
+    const [port, peer, removed] = await Promise.all([
+      launch([authUserId, otherId]), launch([authUserId, otherId]), launch([otherId])
+    ]);
+    const post = (server, path, cookie, body = {}, origin) =>
+      request(server, path, { method: "POST", cookie, body, origin });
+    const session = async (server, cookie) => {
+      const response = await request(server, "/api/admin/session", { cookie });
+      assert.equal(response.status, 200);
+      return response.json.user;
+    };
+    const grant = (identity, login) => {
+      assert.equal(login.status, 200, login.text);
+      const value = login.setCookie.find(line => line.startsWith("goride_admin_session="));
+      assert.match(value, /HttpOnly; SameSite=Strict/);
+      return identity + "; " + value.split(";")[0];
+    };
 
     // 1. No session at all must still be rejected.
     const anonymous = await request(port, "/api/auth/link/admin", { method: "POST", body: {} });
@@ -156,24 +179,32 @@ async function main() {
     }
     console.log(`anonymous POST /api/auth/link/admin -> ${anonymous.status} ${anonymous.json?.error || ""}`);
 
-    // 2. Bootstrap the single admin profile through the real admin login.
-    const login = await request(port, "/api/admin/login", {
-      method: "POST",
-      body: { name: ADMIN_NAME, adminNumber: ADMIN_NUMBER, password: ADMIN_PASSWORD }
-    });
-    if (login.status !== 200) fail(`admin login failed (${login.status})`, login.text);
-    console.log(`admin login -> ${login.status} (${login.json?.user?.role})`);
+    const identityCookie = await mintSessionCookie(authUserId);
+    const outsider = await mintSessionCookie(crypto.randomUUID());
+    const loginPath = "/api/admin/login";
+    assert.equal((await post(port, loginPath, identityCookie, {}, null)).status, 403);
+    assert.equal((await post(port, loginPath, identityCookie, {}, "https://other.test")).status, 403);
+    assert.equal((await post(port, loginPath, null)).status, 401);
+    assert.equal((await post(port, loginPath, outsider)).status, 403);
+    assert.equal((await post(port, loginPath, identityCookie)).status, 403);
+    assert.equal((await post(port, "/api/auth/link/admin", identityCookie)).status, 401);
+    assert.equal((await post(port, "/api/auth/profile", identityCookie, { accountType: "passenger", phone: "9841212345" })).status, 403);
+    const payload = { code: first.generate(), phone: "9841212345" };
+    const adminCookie = grant(identityCookie, await post(port, loginPath, identityCookie, payload));
+    assert.equal((await post(peer, loginPath, identityCookie, payload)).status, 403);
+    assert.equal((await session(peer, adminCookie)).role, "admin");
+    assert.equal(await session(peer, identityCookie), null);
+    assert.equal(await session(removed, adminCookie), null);
+    const differentSession = await mintSessionCookie(authUserId);
+    const grantOnly = adminCookie.slice(identityCookie.length + 2);
+    assert.equal(await session(peer, differentSession + "; " + grantOnly), null);
+    assert.equal(await session(peer, grantOnly), null);
+    assert.equal((await request(peer, "/api/state", { cookie: identityCookie })).status, 401);
+    assert.equal((await request(peer, "/api/admin/overview", { cookie: adminCookie })).status, 200);
+    const link = await post(port, "/api/auth/link/admin", adminCookie);
+    assert.equal(link.status, 200, link.text);
+    console.log("Origin, verified session, MFA replay, allowlist removal and admin overview passed.");
 
-    // 3. Authenticated, allowlisted identity links the admin profile.
-    const cookie = await mintSessionCookie(authUserId);
-    const link = await request(port, "/api/auth/link/admin", { method: "POST", body: {}, cookie });
-    if (link.status !== 200) {
-      fail(`authenticated link failed (${link.status})`, `${link.text}\n--- server log ---\n${serverLog}`);
-    }
-    console.log(`authenticated POST /api/auth/link/admin -> ${link.status} ${JSON.stringify(link.json)}`);
-
-    // 4. The review route must write its own row through the same helper.
-    const adminCookie = login.setCookie.map(value => value.split(";")[0]).join("; ");
     const applicationId = "E2E-AUDIT-" + Date.now();
     const seedClient = new Client({ connectionString: databaseUrl });
     await seedClient.connect();
@@ -215,7 +246,7 @@ async function main() {
       [authUserId]
     );
     console.log("admin profile:", JSON.stringify(identity.rows[0]));
-    await client.end();
+    assert.equal(reviewRows.rows[0].actor_user_id, identity.rows[0]?.id);
 
     if (rows.rowCount !== 1) fail(`expected exactly one admin.link audit row, found ${rows.rowCount}`);
     if (rows.rows[0].actor_user_id !== identity.rows[0]?.id) {
@@ -226,12 +257,58 @@ async function main() {
     }
     if (!identity.rows[0]?.linked_to_e2e_identity) fail("admin profile was not linked to the identity");
 
-    stop();
+    const otherCookie = await mintSessionCookie(otherId);
+    const staff = grant(otherCookie, await post(peer, loginPath, otherCookie, {
+      code: second.generate(), phone: "9841212346"
+    }));
+    assert.equal((await session(port, staff)).phone, "9841212346");
+    assert.equal((await post(port, "/api/admin/logout", grantOnly)).status, 200);
+    assert.equal(await session(peer, adminCookie), null);
+    assert.equal((await request(peer, "/api/state", { cookie: adminCookie })).status, 401);
+    assert.equal((await session(port, staff)).role, "admin");
+    const logout = await post(peer, "/api/auth/neon/sign-out", staff);
+    assert.equal(logout.status, 200, logout.text);
+    assert.ok(logout.setCookie.some(value => /^goride_admin_session=;.*Max-Age=0/.test(value)));
+    assert.equal(await session(port, staff), null);
+    console.log("Independent staff profiles and cross-process revocation on both logout paths passed.");
+
+    // One loopback client has made six login requests across the two processes.
+    assert.equal((await post(port, loginPath, null)).status, 401);
+    assert.equal((await post(peer, loginPath, null)).status, 401);
+    assert.equal((await post(port, loginPath, null)).status, 429);
+    await client.query("update auth_rate_limits set expires_at = now() - interval '1 second' where key_hash = $1",
+      [crypto.createHash("sha256").update("admin:127.0.0.1").digest("hex")]);
+    assert.equal((await post(peer, loginPath, null)).status, 401);
+    console.log("Shared rate limit and expiry passed.");
+
+    await client.query(
+      "insert into users (name, phone, role, password_hash) values ('Legacy', '9841212347', 'passenger', 'fixture')"
+    );
+    const otp = await post(port, "/api/auth/link/request", outsider, { phone: "9841212347" });
+    assert.equal(otp.status, 200, otp.text);
+    assert.deepEqual(Object.keys(otp.json).sort(), ["challengeId", "expiresInSeconds", "message", "ok"]);
+    const challenge = await client.query("select status from account_link_requests where id = $1", [otp.json.challengeId]);
+    assert.equal(challenge.rows[0]?.status, "pending");
+    console.log("Mock SMS challenge response contains no OTP.");
+    for (const [accountType, phone] of [["passenger", "9841212348"], ["driver", "9841212349"]]) {
+      const cookie = await mintSessionCookie(crypto.randomUUID());
+      const profile = await post(port, "/api/auth/profile", cookie, { name: "Test user", accountType, phone });
+      assert.equal(profile.status, 200, profile.text);
+      const state = await request(peer, "/api/state", { cookie });
+      assert.equal(state.status, 200, state.text);
+      assert.equal(state.json.user.role, accountType);
+      assert.equal(await session(port, cookie), null);
+      assert.equal((await request(peer, "/api/admin/overview", { cookie })).status, 401);
+      assert.equal((await request(peer, "/api/applications/" + applicationId, {
+        method: "PATCH", cookie, body: { status: "approved" }
+      })).status, 401);
+    }
+    console.log("Passenger and driver state remain available while staff routes stay private.");
+    await client.end();
     console.log("\nAdmin audit E2E passed.");
     process.exit(0);
   } catch (error) {
-    stop();
-    fail(error.message, serverLog);
+    fail(error.stack, serverLog);
   }
 }
 

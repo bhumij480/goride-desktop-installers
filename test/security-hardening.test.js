@@ -14,15 +14,14 @@ test("security headers are defined and applied", () => {
 });
 
 test("rate limiting guards authentication endpoints", () => {
-  assert.ok(server.includes("function isRateLimited"));
-  assert.ok(server.includes("RATE_LIMIT_MAX"));
-  assert.ok(server.includes("res.writeHead(429"));
+  assert.ok(server.includes("await retryAfter(db, req, pathname)"));
+  assert.ok(read("lib/request-policy.js").includes("insert into auth_rate_limits"));
+  assert.ok(server.includes("sendJson(res, 429"));
 });
 
 test("CSRF protection validates Origin/Referer on state-changing API requests", () => {
   assert.ok(server.includes("Cross-site request rejected"));
-  assert.ok(server.includes("req.headers.origin"));
-  assert.ok(server.includes("req.headers.referer"));
+  assert.ok(server.includes("!isTrustedWrite(req)"));
 });
 
 test("static file serving rejects traversal", () => {

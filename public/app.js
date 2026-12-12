@@ -1,8 +1,8 @@
 /* GoRide frontend: every record is read from and written to the Postgres API. */
 const $ = id => document.getElementById(id);
 const money = n => `NPR ${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
-const AUTH_SESSION_PATH = /^\/admin\/?$/.test(location.pathname) ? "/api/admin/session" : "/api/auth/session";
-const isAdminPage = () => /^\/admin\/?$/.test(location.pathname);
+const isAdminPage = () => /^\/admin(?:\.html)?\/?$/.test(location.pathname);
+const AUTH_SESSION_PATH = isAdminPage() ? "/api/admin/session" : "/api/auth/session";
 const FARE_BY_VEHICLE = { Bike: 110, "Auto / E-rickshaw": 140, Auto: 140, Car: 300 };
 
 let session = null;
@@ -54,6 +54,7 @@ async function api(pathname, { method = "GET", body } = {}) {
 
   if (response.status === 401) {
     setSession(null);
+    if (isAdminPage() && document.body.classList.contains("admin-authenticated")) location.replace("/admin");
     if (!isAdminPage() && !location.pathname.endsWith("/auth.html")) location.replace("/auth.html");
     throw new Error("Please sign in again.");
   }
@@ -671,7 +672,8 @@ function render() {
     const pending = state.applications.filter(app =>
       ["pending", "under_review", "action_required"].includes(app.status)
     ).length;
-    $("pendingCount").textContent = String(pending).padStart(2, "0");
+    const pendingCount = $("pendingCount");
+    if (pendingCount) pendingCount.textContent = String(pending).padStart(2, "0");
     renderApplications();
 
     const notice = adminView.querySelector(".notice span");
@@ -953,7 +955,7 @@ updateFare();
 
 $("signOutBtn").addEventListener("click", async () => {
   const button = $("signOutBtn");
-  if (!getSession()) { location.href = "/auth.html"; return; }
+  if (!getSession() && !isAdminPage()) { location.href = "/auth.html"; return; }
   button.disabled = true;
   try {
     // Neon Auth is the sole identity/session provider on this application.

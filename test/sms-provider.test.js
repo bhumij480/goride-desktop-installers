@@ -14,9 +14,14 @@ test("generates six-digit cryptographically random OTP values", () => {
   for (let i = 0; i < 50; i += 1) assert.match(createOtp(), /^\d{6}$/);
 });
 
-test("defaults to mock only outside production", () => {
-  assert.equal(getSmsConfig({ NODE_ENV: "development" }).provider, "mock");
-  assert.equal(getSmsConfig({ NODE_ENV: "production" }).provider, "disabled");
+test("SMS defaults to disabled and mock is an explicit development or test opt-in", () => {
+  for (const NODE_ENV of ["production", "staging", "development", "test", undefined]) {
+    assert.equal(getSmsConfig({ NODE_ENV }).provider, "disabled");
+  }
+  for (const NODE_ENV of ["staging", "production", undefined]) {
+    assert.throws(() => getSmsConfig({ NODE_ENV, SMS_PROVIDER: "mock" }), { code: "MOCK_SMS_IN_PRODUCTION" });
+  }
+  assert.equal(getSmsConfig({ NODE_ENV: "development", SMS_PROVIDER: "mock" }).provider, "mock");
 });
 
 test("mock provider never makes a network request", async () => {

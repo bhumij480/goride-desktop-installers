@@ -48,3 +48,31 @@ test("a missing database leaves static assets available and API requests fail cl
     await response.arrayBuffer();
   }
 });
+
+test("Google's public app information and policy work without an account or database", async t => {
+  const get = await productionServer(t, {});
+  for (const path of ["/about.html", "/privacy.html", "/public-info.css"]) {
+    const response = await get(path);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.redirected, false);
+    assert.equal(response.headers.has("set-cookie"), false);
+    const page = await response.text();
+    if (path.endsWith(".css")) {
+      assert.match(response.headers.get("content-type"), /text\/css/);
+      continue;
+    }
+    assert.match(response.headers.get("content-type"), /text\/html/);
+    assert.doesNotMatch(page, /<script|http-equiv="refresh"/i);
+    assert.match(page, /href="\/auth.html"/);
+    assert.match(page, /<h1[^>]*>/);
+    if (path === "/privacy.html") {
+      assert.match(page, /Google sign-in/i);
+      assert.match(page, /deletion/i);
+      assert.match(page, /href="mailto:/);
+    }
+  }
+  for (const path of ["/about.html", "/auth.html", "/"]) {
+    const page = await (await get(path)).text();
+    assert.ok(page.includes('href="/privacy.html"'), path);
+  }
+});

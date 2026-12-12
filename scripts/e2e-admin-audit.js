@@ -70,7 +70,7 @@ async function waitForHealth(port, attempts = 60) {
 }
 
 /** Sign a session_data cookie with the same HS256 scheme Neon Auth validates. */
-async function mintSessionCookie(authUserId) {
+async function mintSessionCookie(authUserId, emailVerified = true) {
   const { SignJWT } = await import("jose");
   const { NEON_AUTH_SESSION_DATA_COOKIE_NAME } = await import("@neon/auth/server");
   const now = new Date();
@@ -87,7 +87,7 @@ async function mintSessionCookie(authUserId) {
     user: {
       id: authUserId,
       email: authUserId + "@goride.test",
-      emailVerified: true,
+      emailVerified,
       name: ADMIN_NAME,
       createdAt: now.toISOString(),
       updatedAt: now.toISOString()
@@ -111,8 +111,28 @@ async function main() {
   const first = new TOTP({ secret: new Secret({ size: 20 }) });
   const second = new TOTP({ secret: new Secret({ size: 20 }) });
 
-  // Local Neon Auth stand-in: reports "no session" for any unsigned request.
-  const authStub = http.createServer((req, res) => {
+  // Loopback email provider. No customer receives a message.
+  const returningId = crypto.randomUUID();
+  const returningEmail = returningId + "@goride.test";
+  let deliveredTo, activeCode, replyId = returningId;
+  const authStub = http.createServer(async (req, res) => {
+    if (req.method === "POST" && ["/email-otp/send-verification-otp", "/sign-in/email-otp"].includes(req.url)) {
+      let raw = "";
+      for await (const chunk of req) raw += chunk;
+      const body = JSON.parse(raw);
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/email-otp/send-verification-otp" && body.type === "sign-in") {
+        deliveredTo = body.email;
+        activeCode = String(crypto.randomInt(100000, 1000000));
+        return res.end(JSON.stringify({ success: true }));
+      }
+      if (body.email !== deliveredTo || !activeCode || body.otp !== activeCode) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({ code: "INVALID_OTP" }));
+      }
+      activeCode = null;
+      return res.end(JSON.stringify({ user: { id: replyId, email: returningEmail, emailVerified: true } }));
+    }
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({ session: null, user: null }));
   });
@@ -304,6 +324,53 @@ async function main() {
       })).status, 401);
     }
     console.log("Passenger and driver state remain available while staff routes stay private.");
+    // Start an independent rate-limit window for the recovery scenario.
+    await client.query("delete from auth_rate_limits where key_hash = $1",
+      [crypto.createHash("sha256").update("auth:127.0.0.1").digest("hex")]);
+    const returning = await mintSessionCookie(returningId);
+    const unverified = await mintSessionCookie(returningId, false);
+    const old = await client.query(
+      "insert into users (name, phone, role, password_hash, email) values ('Returning', '9841212350', 'driver', 'fixture', $1) returning id",
+      [returningEmail.toUpperCase()]
+    );
+    const emailRequest = "/api/auth/link/email/request";
+    const emailVerify = "/api/auth/link/email/verify";
+    const sessionInfo = await request(port, "/api/auth/session", { cookie: returning });
+    assert.equal(sessionInfo.json.emailLinkAvailable, true);
+    assert.equal((await post(port, emailRequest, null)).status, 401);
+    assert.equal((await post(port, "/api/auth/profile", unverified, {
+      name: "Unverified", phone: "9841212351", accountType: "passenger"
+    })).status, 403);
+    assert.equal((await post(port, emailRequest, unverified)).status, 403);
+    assert.equal((await post(port, emailRequest, outsider, { email: returningEmail })).status, 409);
+    assert.equal((await post(port, emailRequest, identityCookie)).status, 403);
+    assert.equal(deliveredTo, undefined);
+    const sent = await post(port, emailRequest, returning, { email: "other@goride.test", phone: "9841212347" });
+    assert.equal(sent.status, 200, sent.text);
+    assert.equal(deliveredTo, returningEmail);
+    assert.deepEqual(sent.json, { ok: true });
+    assert.equal((await post(peer, emailRequest, returning)).status, 429);
+    assert.equal((await post(peer, emailVerify, returning, { code: "000000" })).status, 400);
+    replyId = crypto.randomUUID();
+    assert.equal((await post(peer, emailVerify, returning, { code: activeCode })).status, 403);
+    assert.equal((await request(port, "/api/auth/session", { cookie: returning })).json.emailLinkAvailable, true);
+    await client.query("update auth_rate_limits set expires_at = now() - interval '1 second' where key_hash = $1",
+      [crypto.createHash("sha256").update("email-link-send:" + returningId).digest("hex")]);
+    replyId = returningId;
+    assert.equal((await post(port, emailRequest, returning)).status, 200);
+    const usedCode = activeCode;
+    const verified = await post(peer, emailVerify, returning, { code: activeCode, role: "admin" });
+    assert.equal(verified.status, 200, verified.text);
+    assert.deepEqual(verified.json, { ok: true });
+    assert.equal((await post(port, emailVerify, returning, { code: usedCode })).status, 409);
+    assert.equal((await post(peer, emailRequest, returning)).status, 409);
+    const linked = await client.query("select id, role, phone from users where neon_auth_user_id = $1", [returningId]);
+    assert.deepEqual(linked.rows, [{ id: old.rows[0].id, role: "driver", phone: "9841212350" }]);
+    const audit = await client.query(
+      "select target_user_id from account_link_audit where actor_auth_user_id = $1 and action = 'linked'", [returningId]
+    );
+    assert.deepEqual(audit.rows, [{ target_user_id: old.rows[0].id }]);
+    console.log("Email recovery binds only the verified identity and keeps the original profile and role.");
     await client.end();
     console.log("\nAdmin audit E2E passed.");
     process.exit(0);

@@ -56,6 +56,7 @@
     .otp-actions{display:flex;gap:var(--gr-space-2);margin-top:var(--gr-space-3)}.otp-actions button{flex:1}
     .text-button{display:flex;margin:var(--gr-space-3) auto 0}
     #profilePanel h2,#linkPanel h2{margin:0 0 var(--gr-space-1)}
+    #linkVerifyForm{margin-top:var(--gr-space-4)}
     @media (max-width:860px){
       .auth-shell{grid-template-columns:1fr;grid-template-rows:auto 1fr}
       .auth-brand-inner{gap:var(--gr-space-5);padding:var(--gr-space-5) var(--gr-space-5) var(--gr-space-6)}
@@ -127,7 +128,7 @@
         </div>
         <details id="phoneHelp">
           <summary>Used to sign in with a phone number?</summary>
-          <p>Continue with Google or verify an email with a code. Then choose “Link an existing GoRide account” and verify your old phone number by SMS to keep your trips and driver profile.</p>
+          <p>Sign in with the email on your GoRide account. If you only used a phone number, contact GoRide support for an identity check before creating another profile.</p>
         </details>
       </form>
       <form id="emailVerifyForm" class="hidden" novalidate>
@@ -150,7 +151,7 @@
 
     <section id="profilePanel" class="hidden">
       <h2>Complete your GoRide profile</h2>
-      <p class="sub">Your email identity is signed in. Add a contact number to continue.</p>
+      <p class="sub">Your email is verified. Add a contact number for your rides.</p>
       <form id="profileForm">
         <label>Full name<input id="profileName" minlength="2" maxlength="80" required></label>
         <label>Contact phone<input id="phone" type="tel" minlength="7" maxlength="30" autocomplete="tel" required></label>
@@ -165,16 +166,16 @@
     </section>
 
     <section id="linkPanel" class="hidden">
-      <h2>Link an existing GoRide account</h2>
-      <p class="sub">Verify the phone number already attached to your GoRide account. Your existing role and ride history will be preserved.</p>
+      <h2 id="linkHeading">Link your GoRide account</h2>
+      <p class="sub" id="linkDescription">Confirm your original email to keep your trips and account type.</p>
       <form id="linkRequestForm">
-        <label>Existing GoRide phone number
-          <input id="linkPhone" type="tel" minlength="10" maxlength="16" autocomplete="tel" required>
+        <label>GoRide email
+          <input id="linkEmail" type="email" autocomplete="email" readonly>
         </label>
-        <button id="linkRequestSubmit" class="primary-btn btn-lg" type="submit">Send verification code</button>
+        <button id="linkRequestSubmit" class="primary-btn btn-lg" type="submit">Send email code</button>
       </form>
       <form id="linkVerifyForm" class="hidden">
-        <label>Six-digit verification code
+        <label>Six-digit code from your email
           <input id="linkCode" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" required>
         </label>
         <button id="linkVerifySubmit" class="primary-btn btn-lg" type="submit">Verify and link account</button>
@@ -183,7 +184,6 @@
 
     <p id="message" class="message" role="status" aria-live="polite"></p>
     <button class="text-btn text-button" id="switchAccount" type="button" hidden>Use a different account</button>
-    <p class="note">Administrator access is available through the separate GoRide staff portal. Passenger and driver accounts use this page.</p>
     <p class="link"><a href="/">Back to GoRide</a></p>
   </main>
   </div>
@@ -247,21 +247,24 @@
       $("email").readOnly = busy;
     }
 
-    let linkChallengeId = null;
+    let verifyEmailOnly = false;
 
-    function showProfile(authUser) {
+    function showProfile(authUser, emailLinkAvailable) {
+      verifyEmailOnly = authUser.emailVerified !== true;
+      const needsCode = verifyEmailOnly || emailLinkAvailable === true;
       $("authPanel").classList.add("hidden");
-      $("profilePanel").classList.remove("hidden");
-      $("linkPanel").classList.remove("hidden");
+      $("profilePanel").classList.toggle("hidden", needsCode);
+      $("linkPanel").classList.toggle("hidden", !needsCode);
       $("profileName").value = authUser.name || "";
       $("profileType").value = $("accountType").value;
       $("switchAccount").hidden = false;
       $("authTitle").textContent = "Your GoRide account";
-      $("authSub").textContent = authUser.email || "";
-      if (mode === "signin") {
-        $("profilePanel").before($("linkPanel"));
-        $("linkPanel").querySelector(".sub").textContent =
-          "Used GoRide before? Verify your old phone number to keep your trips and role. Only create a new profile if this is your first time.";
+      $("authSub").textContent = needsCode ? "" : authUser.email;
+      $("linkEmail").value = authUser.email || "";
+      if (verifyEmailOnly) {
+        $("linkHeading").textContent = "Verify your email";
+        $("linkDescription").textContent = "Enter a code from your inbox to continue.";
+        $("linkVerifySubmit").textContent = "Verify and continue";
       }
       showMessage("");
     }
@@ -287,7 +290,7 @@
         location.replace("/admin");
         return { ...result, redirected: true };
       }
-      if (result.profileRequired && result.authUser) showProfile(result.authUser);
+      if (result.profileRequired && result.authUser) showProfile(result.authUser, result.emailLinkAvailable);
       return result;
     }
 
@@ -297,13 +300,13 @@
       return (local.length < 3 ? local[0] + "…" : local.slice(0, 2) + "…") + "@" + domain;
     }
 
-    function beginResendCooldown(seconds = 30) {
+    function beginResendCooldown(seconds = 30, button = $("emailResend")) {
       resendCooldownUntil = Date.now() + seconds * 1000;
       clearInterval(resendCountdown);
       const update = () => {
         const remaining = Math.max(0, Math.ceil((resendCooldownUntil - Date.now()) / 1000));
-        $("emailResend").disabled = remaining > 0;
-        $("emailResend").textContent = remaining > 0 ? `Resend in ${remaining}s` : "Resend code";
+        button.disabled = remaining > 0;
+        button.textContent = remaining > 0 ? `Resend in ${remaining}s` : "Resend code";
         if (remaining === 0) {
           clearInterval(resendCountdown);
           resendCountdown = null;
@@ -507,40 +510,49 @@
 
     $("linkRequestForm").addEventListener("submit", async event => {
       event.preventDefault();
-      $("linkRequestSubmit").disabled = true;
+      const button = $("linkRequestSubmit");
+      if (button.disabled) return;
+      button.disabled = true;
+      $("linkVerifySubmit").disabled = true;
+      showMessage("Requesting a code...");
       try {
-        const result = await appCall("/api/auth/link/request", {
-          method: "POST",
-          body: JSON.stringify({ phone: $("linkPhone").value.trim() })
-        });
-        linkChallengeId = result.challengeId;
+        if (verifyEmailOnly) {
+          await authCall("email-otp/send-verification-otp", {
+            method: "POST", body: JSON.stringify({ email: $("linkEmail").value, type: "sign-in" })
+          });
+        } else {
+          await appCall("/api/auth/link/email/request", { method: "POST", body: "{}" });
+        }
+        beginResendCooldown(60, button);
         $("linkVerifyForm").classList.remove("hidden");
+        $("linkCode").value = "";
         $("linkCode").focus();
-        showMessage(result.message, "ok");
+        showMessage("Check your inbox for a six-digit code.", "ok");
       } catch (error) {
-        showMessage(error.message === "SMS verification is currently unavailable."
-          ? "SMS recovery is unavailable. Try your original sign-in email or contact GoRide support before creating another profile."
-          : error.message, "error");
+        showMessage(error.message, "error");
+        button.disabled = false;
       } finally {
-        $("linkRequestSubmit").disabled = false;
+        $("linkVerifySubmit").disabled = false;
       }
     });
 
-
     $("linkVerifyForm").addEventListener("submit", async event => {
       event.preventDefault();
-      if (!linkChallengeId) {
-        showMessage("Request a new verification code first.", "error");
-        return;
-      }
+      if ($("linkVerifySubmit").disabled) return;
+      const code = $("linkCode").value.trim();
       $("linkVerifySubmit").disabled = true;
       try {
-        await appCall("/api/auth/link/verify", {
-          method: "POST",
-          body: JSON.stringify({ challengeId: linkChallengeId, code: $("linkCode").value.trim() })
-        });
-        showMessage("Your existing GoRide account has been linked.", "ok");
-        location.replace("/");
+        if (verifyEmailOnly) {
+          await authCall("sign-in/email-otp", {
+            method: "POST", body: JSON.stringify({ email: $("linkEmail").value, otp: code })
+          });
+          location.replace("/auth.html");
+        } else {
+          await appCall("/api/auth/link/email/verify", {
+            method: "POST", body: JSON.stringify({ code })
+          });
+          location.replace("/");
+        }
       } catch (error) {
         showMessage(error.message, "error");
       } finally {

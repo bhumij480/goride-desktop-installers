@@ -9,11 +9,11 @@ const crypto = require("crypto");
 for (const file of [".env.local", ".env"]) {
   if (fs.existsSync(path.join(__dirname, file))) process.loadEnvFile(path.join(__dirname, file));
 }
-const { handleAuthRoute, getNeonAuthSession } = require("./lib/neon-auth");
+const { handleAuthRoute, getNeonAuthSession, profileEmailOtp } = require("./lib/neon-auth");
 const { createAccountLinkingService } = require("./lib/account-linking");
 const adminAccess = require("./lib/admin-access");
 const { adminAuthUserIds } = adminAccess;
-const { isTrustedWrite, retryAfter } = require("./lib/request-policy");
+const { isTrustedWrite, retryAfter, overLimit } = require("./lib/request-policy");
 const { subscriptionState } = require("./lib/subscriptions");
 const { migrationState } = require("./lib/db-health");
 const places = require("./lib/places");
@@ -459,8 +459,44 @@ route("GET", "/api/auth/session", async ({ user, authUser }) => ({
   adminRequired: !user && Boolean(authUser && adminAuthUserIds().has(authUser.id)),
   user: user ? { name: user.name, phone: user.phone, role: user.role } : null,
   profileRequired: Boolean(authUser && !user),
-  authUser: authUser ? { id: authUser.id, name: authUser.name || "", email: authUser.email || "" } : null
+  emailLinkAvailable: Boolean(!user && authUser && !adminAuthUserIds().has(authUser.id) &&
+    await accountLinking.emailTarget(authUser)),
+  authUser: authUser ? {
+    id: authUser.id, name: authUser.name || "", email: authUser.email || "",
+    emailVerified: authUser.emailVerified === true
+  } : null
 }));
+
+async function customerEmailTarget(authUser) {
+  if (!authUser?.id) throw new HttpError(401, "Sign in before linking a profile.");
+  if (!authUser.emailVerified || adminAuthUserIds().has(authUser.id)) {
+    throw new HttpError(403, "Use a verified customer email to continue.");
+  }
+  const target = await accountLinking.emailTarget(authUser);
+  if (!target) throw new HttpError(409, "No eligible profile matches your sign-in email.");
+  return target;
+}
+
+route("POST", "/api/auth/link/email/request", async ({ req, authUser }) => {
+  await customerEmailTarget(authUser);
+  if (await overLimit(db, "email-link-send:" + authUser.id, 1, 60)) {
+    throw new HttpError(429, "Wait a minute before requesting another code.");
+  }
+  await profileEmailOtp(req, authUser);
+  return { ok: true };
+});
+
+route("POST", "/api/auth/link/email/verify", async ({ req, res, authUser, body }) => {
+  const target = await customerEmailTarget(authUser);
+  if (typeof body.code !== "string" || !/^\d{6}$/.test(body.code)) throw new HttpError(400, "Enter the six-digit email code.");
+  if (await overLimit(db, "email-link-check:" + authUser.id, 5, 300)) {
+    throw new HttpError(429, "Too many attempts. Try again in five minutes.");
+  }
+  const cookies = await profileEmailOtp(req, authUser, body.code);
+  await accountLinking.attachVerifiedEmail(authUser, target);
+  if (cookies.length) res.setHeader("Set-Cookie", cookies);
+  return { ok: true };
+});
 
 route("POST", "/api/auth/link/request", async ({ authUser, body }) =>
   accountLinking.request({ authUser, phone: body.phone })
@@ -499,6 +535,9 @@ route("POST", "/api/auth/profile", async ({ authUser, body }) => {
     return { user: { name: row.name, phone: row.phone, role: row.role } };
   }
 
+  if (authUser.emailVerified !== true || !authUser.email?.trim()) {
+    throw new HttpError(403, "Verify your sign-in email before saving a profile.");
+  }
   const name = clean(body.name || authUser.name, 80);
   const phone = clean(body.phone, 30);
   const role = clean(body.accountType, 20) || "passenger";
@@ -527,7 +566,7 @@ route("POST", "/api/auth/profile", async ({ authUser, body }) => {
           [phone]
         );
         if (existingPhone.rowCount) {
-          throw new HttpError(409, "This phone number is already attached to an existing GoRide account. It needs phone verification and account linking.");
+          throw new HttpError(409, "This number is already in use. Sign in with the original email or contact GoRide support for an identity check.");
         }
         const inserted = await client.query(
           `insert into users (name, phone, role, password_hash, neon_auth_user_id, email)
@@ -1926,7 +1965,9 @@ const requestHandler = async (req, res) => {
     } else if (isAdminRoute) {
       user = null;
     }
-    const publicRoutes = ["/api/health", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify", "/api/auth/link/admin", "/api/auth/lookup", "/api/admin/login", "/api/admin/logout", "/api/admin/session"];
+    const publicRoutes = ["/api/health", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify",
+      "/api/auth/link/email/request", "/api/auth/link/email/verify", "/api/auth/link/admin", "/api/auth/lookup",
+      "/api/admin/login", "/api/admin/logout", "/api/admin/session"];
     if (!user && !publicRoutes.includes(pathname)) {
       return sendJson(res, 401, { error: "Please sign in with your GoRide account." });
     }

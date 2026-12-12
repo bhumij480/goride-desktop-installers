@@ -144,7 +144,7 @@ The server runs pending migrations during startup. Use a disposable database or 
 
 Before public launch, verify email ownership, configure custom SMTP and trusted domains,
 deploy behind HTTPS, add rate limiting/monitoring/backups, and establish secure admin
-recovery procedures, and review the legacy-account linking flow with a real SMS provider. Use a disposable local database or Neon
+recovery procedures. Test email delivery and recovery with an approved test mailbox. Use a disposable local database or Neon
 child branch for testing.
 
 ## Team workflow
@@ -155,13 +155,18 @@ child branch for testing.
 
 ## Phase 2 — legacy account linking
 
-Migration 012 adds short-lived account-link challenges and an audit trail. The API endpoints are:
+The customer sign-in page uses Neon Auth email codes. Only a verified identity matching one unlinked passenger or driver email can start recovery. A profile with no email requires a separate identity check. Contact numbers are not verified by email.
+
+- `POST /api/auth/link/email/request` sends a code to the signed-in email, limited to one request per minute per identity.
+- `POST /api/auth/link/email/verify` checks the code with Neon Auth, validates the returned identity and email, then updates the original profile and records its audit entry atomically. GoRide allows five attempts per identity in five minutes.
+
+Migration 012 adds an audit trail and short-lived challenges for the legacy phone API. The customer page no longer calls the SMS endpoints.
 
 - `POST /api/auth/link/request` — a signed-in, not-yet-linked Neon Auth identity requests a code for a legacy Nepali mobile number.
 - `POST /api/auth/link/verify` — verifies the one-time code and transactionally attaches the Auth identity to the existing passenger or driver profile.
 - `POST /api/auth/link/admin` — requires an active staff session with completed MFA and confirms the individual profile link. Admin phone numbers are not eligible for OTP self-linking.
 
-OTP codes are HMAC-digested (never stored in plaintext), expire after five minutes, allow at most five attempts, and are throttled to three requests per identity/hour, five requests per phone/hour, and one request per identity/minute. A code is consumed exactly once. Requests for unmatched/ineligible profiles receive the same generic response. No mode returns an OTP to the client. Production must use a real provider or keep SMS disabled.
+Phone codes are HMAC-digested (never stored in plaintext), expire after five minutes, allow at most five attempts, and are throttled to three requests per identity/hour, five requests per phone/hour, and one request per identity/minute. A code is consumed exactly once. Requests for unmatched/ineligible profiles receive the same generic response. No mode returns an OTP to the client. Production must use a real provider or keep SMS disabled.
 
 Never put `GORIDE_OTP_SECRET`, `KUSHA_SMS_API_TOKEN` or other SMS provider tokens, or `NEON_AUTH_COOKIE_SECRET` in source control. Set them as server-side environment secrets. Do not send live SMS during automated tests.
 

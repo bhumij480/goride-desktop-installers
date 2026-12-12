@@ -58,7 +58,9 @@ Create or select a PostgreSQL database (Neon is supported). In `.env`, configure
 
 Returning passengers and drivers should use the email from their original account. They can continue with Google, enter their password, or choose **Email me a code**. **Forgot password?** sends a separate code for setting a new password. GoRide resolves the profile from the signed Neon session after each method. A matching email in the browser never grants profile access.
 
-For an older phone-only profile, first verify a Google or email identity. Then choose **Link an existing GoRide account** and verify the original phone number by SMS. This preserves the profile and ride history. If the profile was already linked, use its original sign-in identity. If SMS delivery is off, restore delivery before attempting a phone-only recovery.
+For a previously unlinked profile with a matching verified email, choose **Send email code**. Enter the six-digit code in **Link your GoRide account** to keep the original profile, trips and role. The server uses the signed-in email and checks the identity returned by Neon Auth. Existing linked users can sign in directly with their original identity.
+
+New users add a contact number after verifying their email. The number remains unverified. A phone-only profile requires a separate identity check by support before recovery. Never transfer its trips or driver status on the basis of a newly supplied email or contact number.
 
 In Neon Auth, enable Google and email OTP on the same branch as the database. Register the exact public origin as a trusted domain. Google returns to the Neon Auth provider callback, then Neon redirects to `/api/auth/google/callback` on the trusted GoRide origin. The server exchanges the verifier and sends the browser back to `/auth.html` without the verifier. Use dedicated Google OAuth credentials and a custom mail provider before public launch, following the [Neon production checklist](https://neon.com/docs/auth/production-checklist).
 
@@ -73,7 +75,7 @@ In Neon Auth, enable Google and email OTP on the same branch as the database. Re
 
 Authentication counters are shared in Postgres. Admin verification permits eight requests per 15 minutes per client address and per staff ID. Other authentication routes allow 20 requests per minute per address, excluding sign-out. By default the app uses the socket peer. Behind a reverse proxy set `GORIDE_TRUSTED_PROXIES` to the comma-separated addresses of trusted hops only, and configure them to replace or append the verified client address to X-Forwarded-For. Otherwise clients behind a proxy may share a limit.
 
-SMS defaults to disabled. Set `SMS_PROVIDER=kusha` with its server-side token for delivery. Mock mode requires explicit `NODE_ENV=test` or `development` and never exposes the code in an API response.
+Customer sign-in and email recovery do not require an SMS provider. The legacy phone API defaults to disabled. Set `SMS_PROVIDER=kusha` with its server-side token only if that API is needed. Mock mode requires explicit `NODE_ENV=test` or `development` and never exposes the code in an API response.
 
 For the end-to-end checks run `npm run e2e:admin-audit` against a **freshly migrated, disposable loopback database**. It creates fixture data and runs three local app processes with a test identity provider.
 

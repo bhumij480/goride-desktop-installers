@@ -40,6 +40,11 @@
     .auth-tabs button[aria-selected="true"]{background:var(--gr-surface);color:var(--gr-ink);box-shadow:var(--gr-shadow-sm)}
     #authPanel:has(#authForm.hidden) .auth-tabs{display:none}
     .auth-card .secondary-btn,.auth-card .primary-btn{width:100%}
+    #googleSignIn{gap:10px;margin-bottom:var(--gr-space-4)}
+    #signInOptions{display:flex;justify-content:space-between;gap:4px;flex-wrap:wrap;margin-top:6px}
+    #signInOptions .text-btn{margin:0;padding:0 2px;font-size:var(--gr-text-sm)}
+    #phoneHelp{margin-top:var(--gr-space-3);font-size:var(--gr-text-sm);line-height:1.5}
+    #phoneHelp summary{cursor:pointer;font-weight:600}
     .input-affix{position:relative;display:block;margin-top:6px}
     .input-affix input{margin:0;padding-right:52px}
     .input-affix .icon-btn{position:absolute;right:2px;top:50%;transform:translateY(-50%);width:44px;height:44px;color:var(--gr-ink-2);font:600 var(--gr-text-xs) var(--gr-font)}
@@ -81,19 +86,27 @@
   </aside>
   <div class="auth-main">
   <main class="auth-card">
-    <h1 id="authTitle">Create your account</h1>
-    <p class="sub" id="authSub">Passengers and drivers sign in here with email.</p>
+    <h1 id="authTitle">Welcome back</h1>
+    <p class="sub" id="authSub">Use the same email you used for GoRide.</p>
 
 
 
     <section id="authPanel">
       <div class="auth-tabs" role="tablist" aria-label="Account">
-        <button type="button" role="tab" id="tabSignin" aria-selected="false" aria-controls="authForm">Sign in</button>
-        <button type="button" role="tab" id="tabSignup" aria-selected="true" aria-controls="authForm">Create account</button>
+        <button type="button" role="tab" id="tabSignin" aria-selected="true" aria-controls="authForm">Sign in</button>
+        <button type="button" role="tab" id="tabSignup" aria-selected="false" aria-controls="authForm">Create account</button>
       </div>
       <form id="authForm">
-        <label id="nameLabel">Full name
-          <input id="name" type="text" minlength="2" maxlength="80" autocomplete="name" required>
+        <button id="googleSignIn" class="secondary-btn" type="button">
+          <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.81 7.18l7.73 6c4.51-4.18 7.12-10.36 7.12-17.65z"/>
+            <path fill="#FBBC05" d="M10.53 28.59A14.5 14.5 0 0 1 9.77 24c0-1.6.28-3.15.76-4.59l-7.98-6.19a24 24 0 0 0 0 21.56z"/>
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.86-5.8l-7.73-6c-2.14 1.44-4.89 2.3-8.13 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+          </svg>Continue with Google
+        </button>
+        <label id="nameLabel" class="hidden">Full name
+          <input id="name" type="text" minlength="2" maxlength="80" autocomplete="name">
         </label>
         <label>Email
           <input id="email" type="email" autocomplete="email" required>
@@ -101,21 +114,31 @@
         <label for="password">Password
           <span class="input-affix"><input id="password" type="password" minlength="8" autocomplete="current-password" required><button type="button" class="icon-btn" id="passwordReveal" aria-label="Show password" aria-pressed="false">Show</button></span>
         </label>
-        <label id="accountTypeLabel">Account type
+        <label id="accountTypeLabel" class="hidden">Account type
           <select id="accountType">
             <option value="passenger">Passenger</option>
             <option value="driver">Driver applicant</option>
           </select>
         </label>
-        <button id="submit" class="primary-btn btn-lg" type="submit">Create account</button>
+        <button id="submit" class="primary-btn btn-lg" type="submit">Sign in</button>
+        <div id="signInOptions">
+          <button type="button" id="emailSignInCode" class="text-btn">Email me a code</button>
+          <button type="button" id="forgotPassword" class="text-btn">Forgot password?</button>
+        </div>
+        <details id="phoneHelp">
+          <summary>Used to sign in with a phone number?</summary>
+          <p>Continue with Google or verify an email with a code. Then choose “Link an existing GoRide account” and verify your old phone number by SMS to keep your trips and driver profile.</p>
+        </details>
       </form>
-      <button id="toggleMode" class="secondary-btn" type="button" hidden>Already have an account? Sign in</button>
       <form id="emailVerifyForm" class="hidden" novalidate>
-        <h2 class="otp-heading">Verify your email</h2>
+        <h2 class="otp-heading" id="codeHeading">Verify your email</h2>
         <p class="otp-copy">Enter the six-digit code sent to</p>
         <p class="otp-email" id="verifyEmailAddress"></p>
         <label for="emailOtp">Verification code
           <input id="emailOtp" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" minlength="6" maxlength="6" placeholder="000000" required>
+        </label>
+        <label id="resetPasswordLabel" hidden>New password
+          <input type="password" id="newPassword" minlength="8" maxlength="128" autocomplete="new-password" placeholder="At least 8 characters">
         </label>
         <button id="emailVerifySubmit" class="primary-btn btn-lg" type="submit">Verify and continue</button>
         <div class="otp-actions">
@@ -159,6 +182,7 @@
     </section>
 
     <p id="message" class="message" role="status" aria-live="polite"></p>
+    <button class="text-btn text-button" id="switchAccount" type="button" hidden>Use a different account</button>
     <p class="note">Administrator access is available through the separate GoRide staff portal. Passenger and driver accounts use this page.</p>
     <p class="link"><a href="/">Back to GoRide</a></p>
   </main>
@@ -167,9 +191,9 @@
   <script>
     const AUTH = "/api/auth/neon";
     const $ = id => document.getElementById(id);
-    let mode = "signup";
+    let mode = "signin";
+    let purpose = "email-verification";
     let pendingEmail = "";
-    let pendingPassword = "";
     let resendCooldownUntil = 0;
     let resendCountdown = null;
 
@@ -184,7 +208,11 @@
         ...options
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.message || payload.error || "Authentication failed.");
+      if (!response.ok) {
+        const error = new Error(payload.message || payload.error || "Authentication failed. Please try again.");
+        error.code = payload.code;
+        throw error;
+      }
       return payload;
     }
     async function appCall(path, options = {}) {
@@ -199,15 +227,26 @@
     }
     function setMode(next) {
       mode = next;
-      $("nameLabel").classList.toggle("hidden", mode !== "signup");
-      $("accountTypeLabel").classList.toggle("hidden", mode !== "signup");
-      $("name").required = mode === "signup";
-      $("accountType").required = mode === "signup";
-      $("password").autocomplete = mode === "signup" ? "new-password" : "current-password";
-      $("submit").textContent = mode === "signup" ? "Create account" : "Sign in";
-      $("toggleMode").textContent = mode === "signup" ? "Already have an account? Sign in" : "New to GoRide? Create account";
+      const signup = mode === "signup";
+      $("tabSignin").setAttribute("aria-selected", String(!signup));
+      $("tabSignup").setAttribute("aria-selected", String(signup));
+      $("authTitle").textContent = signup ? "Create your account" : "Welcome back";
+      $("authSub").textContent = signup ? "Passengers and drivers sign in here with email." : "Use the same email you used for GoRide.";
+      $("nameLabel").classList.toggle("hidden", !signup);
+      $("accountTypeLabel").classList.toggle("hidden", !signup);
+      $("name").required = signup;
+      $("signInOptions").hidden = signup;
+      $("phoneHelp").hidden = signup;
+      $("password").autocomplete = signup ? "new-password" : "current-password";
+      $("submit").textContent = signup ? "Create account" : "Sign in";
       showMessage("");
     }
+
+    function setAuthBusy(busy) {
+      document.querySelectorAll("#authForm button, .auth-tabs button").forEach(button => button.disabled = busy);
+      $("email").readOnly = busy;
+    }
+
     let linkChallengeId = null;
 
     function showProfile(authUser) {
@@ -215,9 +254,29 @@
       $("profilePanel").classList.remove("hidden");
       $("linkPanel").classList.remove("hidden");
       $("profileName").value = authUser.name || "";
-      $("profileType").value = "passenger";
-      showMessage("Signed in. Complete your contact profile to continue.", "ok");
+      $("profileType").value = $("accountType").value;
+      $("switchAccount").hidden = false;
+      $("authTitle").textContent = "Your GoRide account";
+      $("authSub").textContent = authUser.email || "";
+      if (mode === "signin") {
+        $("profilePanel").before($("linkPanel"));
+        $("linkPanel").querySelector(".sub").textContent =
+          "Used GoRide before? Verify your old phone number to keep your trips and role. Only create a new profile if this is your first time.";
+      }
+      showMessage("");
     }
+
+    $("switchAccount").addEventListener("click", async () => {
+      $("switchAccount").disabled = true;
+      try {
+        await authCall("sign-out", { method: "POST", body: "{}" });
+        location.replace("/auth.html");
+      } catch {
+        $("switchAccount").disabled = false;
+        showMessage("Could not sign out. Please try again.", "error");
+      }
+    });
+
     async function checkProfile() {
       const result = await appCall("/api/auth/session");
       if (result.user) {
@@ -254,128 +313,140 @@
       resendCountdown = setInterval(update, 1000);
     }
 
-    function showEmailVerification(email, password) {
-      pendingEmail = String(email || "").trim().toLowerCase();
-      pendingPassword = String(password || "");
+    function openCodeForm(email, type) {
+      pendingEmail = email.trim().toLowerCase();
+      purpose = type;
+      const reset = purpose === "forget-password";
       $("authForm").classList.add("hidden");
-      $("toggleMode").classList.add("hidden");
       $("emailVerifyForm").classList.remove("hidden");
+      $("password").value = "";
+      $("codeHeading").textContent = reset ? "Reset your password" : purpose === "sign-in" ? "Sign in with a code" : "Verify your email";
+      $("emailVerifySubmit").textContent = reset ? "Reset password" : "Verify and continue";
+      $("resetPasswordLabel").hidden = !reset;
+      $("newPassword").required = reset;
+      $("newPassword").value = "";
       $("verifyEmailAddress").textContent = maskEmail(pendingEmail);
       $("emailOtp").value = "";
       $("emailOtp").focus();
     }
 
+    function backToSignIn() {
+      clearInterval(resendCountdown);
+      $("emailVerifyForm").classList.add("hidden");
+      $("authForm").classList.remove("hidden");
+      $("newPassword").value = "";
+      $("emailOtp").value = "";
+      setMode("signin");
+      $("email").value = pendingEmail;
+      $("password").value = "";
+      $("email").focus();
+    }
+
     async function sendEmailVerificationOtp() {
-      if (!pendingEmail) throw new Error("Enter your email address first.");
-      const response = await authCall("email-otp/send-verification-otp", {
+      const reset = purpose === "forget-password";
+      const path = reset ? "email-otp/request-password-reset" : "email-otp/send-verification-otp";
+      await authCall(path, {
         method: "POST",
-        body: JSON.stringify({ email: pendingEmail, type: "email-verification" })
+        body: JSON.stringify(reset ? { email: pendingEmail } : { email: pendingEmail, type: purpose })
       });
       beginResendCooldown(30);
-      return response;
     }
 
-    async function continueAfterEmailVerification() {
-      const session = await checkProfile();
-      if (session?.redirected || session?.user || session?.profileRequired) return;
-      if (!pendingPassword) {
-        showMessage("Your email is verified. Sign in with your password to continue.", "ok");
-        $("emailVerifyForm").classList.add("hidden");
-        $("authForm").classList.remove("hidden");
-        $("toggleMode").classList.remove("hidden");
-        setMode("signin");
-        $("email").value = pendingEmail;
-        $("password").focus();
-        return;
+    async function requestCode(email, type) {
+      openCodeForm(email, type);
+      $("emailResend").disabled = true;
+      $("emailVerifySubmit").disabled = true;
+      $("emailVerifyBack").disabled = true;
+      showMessage("Requesting a code...");
+      try {
+        await sendEmailVerificationOtp();
+        showMessage(type === "forget-password"
+          ? "If this email has an account, check your inbox for a reset code."
+          : "A verification code was sent to your email.", "ok");
+      } catch {
+        $("emailResend").disabled = false;
+        $("emailResend").textContent = "Resend code";
+        showMessage("We couldn't send the code. Use Resend code to try again.", "error");
+      } finally {
+        $("emailVerifySubmit").disabled = false;
+        $("emailVerifyBack").disabled = false;
       }
-      await authCall("sign-in/email", {
-        method: "POST",
-        body: JSON.stringify({ email: pendingEmail, password: pendingPassword })
-      });
-      await checkProfile();
     }
 
-    $("toggleMode").addEventListener("click", () => setMode(mode === "signup" ? "signin" : "signup"));
+    async function requireSession() {
+      const result = await checkProfile();
+      if (!result?.redirected && !result?.profileRequired) {
+        throw new Error("We couldn't confirm a signed-in session. Please sign in again.");
+      }
+    }
+
+    $("googleSignIn").addEventListener("click", async () => {
+      setAuthBusy(true);
+      showMessage("");
+      try {
+        const result = await authCall("sign-in/social", {
+          method: "POST", body: JSON.stringify({ provider: "google" })
+        });
+        const url = new URL(result.url);
+        if (url.protocol !== "https:") throw new Error("Invalid Google sign-in response.");
+        // Remember only the selected signup role during the round trip.
+        try {
+          if (mode === "signup") sessionStorage.setItem("gorideSignupRole", $("accountType").value);
+          else sessionStorage.removeItem("gorideSignupRole");
+        } catch {}
+        location.assign(url.href);
+      } catch {
+        setAuthBusy(false);
+        showMessage("Google sign-in couldn't start. Try again or sign in with your email.", "error");
+      }
+    });
+    window.addEventListener("pageshow", event => {
+      if (event.persisted) setAuthBusy(false);
+    });
+
+    $("emailSignInCode").addEventListener("click", () => {
+      if ($("email").reportValidity()) requestCode($("email").value, "sign-in");
+    });
+    $("forgotPassword").addEventListener("click", () => {
+      if ($("email").reportValidity()) requestCode($("email").value, "forget-password");
+    });
+
     $("authForm").addEventListener("submit", async event => {
       event.preventDefault();
-      $("submit").disabled = true;
+      if ($("submit").disabled) return;
+      const email = $("email").value.trim();
+      const password = $("password").value;
+      setAuthBusy(true);
+      showMessage("");
       try {
-        const email = $("email").value.trim();
-        const password = $("password").value;
         if (mode === "signup") {
           const signup = await authCall("sign-up/email", {
-            method: "POST",
-            body: JSON.stringify({ email, password, name: $("name").value.trim() })
+            method: "POST", body: JSON.stringify({ email, password, name: $("name").value.trim() })
           });
-          $("profileName").value = $("name").value.trim();
-          $("profileType").value = $("accountType").value;
           const session = await checkProfile();
-          if (session?.redirected || session?.user || session?.profileRequired) {
-            if (!$("profilePanel").classList.contains("hidden")) {
-              $("profileType").value = $("accountType").value;
-            }
-            return;
-          }
-          if (signup.user && signup.token == null) {
-            setMode("signin");
-            showEmailVerification(email, password);
-            try {
-              await sendEmailVerificationOtp();
-              showMessage("Your account was created. A verification code was sent to your email.", "ok");
-            } catch (sendError) {
-              $("emailResend").disabled = false;
-              showMessage(
-                "Your account was created, but GoRide could not send the verification code. Use Resend code to try again. " +
-                  (sendError.message || ""),
-                "error"
-              );
-            }
-          } else {
-            showMessage("Your account request was accepted, but GoRide could not establish a signed-in session. Sign in again to continue.", "error");
-          }
+          if (session?.redirected || session?.profileRequired) return;
+          if (signup.user && signup.token == null) await requestCode(email, "email-verification");
+          else showMessage("We couldn't confirm your session. Please sign in again.", "error");
         } else {
-          await authCall("sign-in/email", {
-            method: "POST",
-            body: JSON.stringify({ email, password })
-          });
-          const session = await checkProfile();
-          if (!session?.redirected && !session?.user && !session?.profileRequired) {
-            showMessage("Sign-in was accepted, but GoRide could not confirm your profile session. Please try again.", "error");
-          }
+          await authCall("sign-in/email", { method: "POST", body: JSON.stringify({ email, password }) });
+          await requireSession();
         }
       } catch (error) {
-        if (/email not verified|verify your email|email verification/i.test(error.message)) {
-          showEmailVerification(email, password);
-          try {
-            await sendEmailVerificationOtp();
-            showMessage("Your email needs verification. A new code has been sent to your inbox.", "ok");
-          } catch (sendError) {
-            showMessage(sendError.message || error.message, "error");
-          }
+        if (error.code === "EMAIL_NOT_VERIFIED" || /email not verified|verify your email|email verification/i.test(error.message)) {
+          await requestCode(email, "email-verification");
         } else {
           showMessage(error.message, "error");
         }
       } finally {
-        $("submit").disabled = false;
+        $("password").value = "";
+        setAuthBusy(false);
       }
     });
 
-    $("emailVerifyBack").addEventListener("click", () => {
-      clearInterval(resendCountdown);
-      $("emailVerifyForm").classList.add("hidden");
-      $("authForm").classList.remove("hidden");
-      $("toggleMode").classList.remove("hidden");
-      pendingPassword = "";
-      setMode("signin");
-      $("email").value = pendingEmail;
-      $("password").value = "";
-      showMessage("");
-    });
-
+    $("emailVerifyBack").addEventListener("click", backToSignIn);
     $("emailOtp").addEventListener("input", () => {
       $("emailOtp").value = $("emailOtp").value.replace(/\D/g, "").slice(0, 6);
     });
-
     $("emailVerifyForm").addEventListener("submit", async event => {
       event.preventDefault();
       const otp = $("emailOtp").value.trim();
@@ -383,32 +454,57 @@
         showMessage("Enter the six-digit code from your email.", "error");
         return;
       }
+      if (!$("emailVerifyForm").reportValidity()) return;
       $("emailVerifySubmit").disabled = true;
+      $("emailVerifyBack").disabled = true;
       try {
-        await authCall("email-otp/verify-email", {
-          method: "POST",
-          body: JSON.stringify({ email: pendingEmail, otp })
-        });
-        showMessage("Email verified. Signing you in…", "ok");
-        await continueAfterEmailVerification();
+        const data = { email: pendingEmail, otp };
+        if (purpose === "forget-password") {
+          await authCall("email-otp/reset-password", {
+            method: "POST", body: JSON.stringify({ ...data, password: $("newPassword").value })
+          });
+          backToSignIn();
+          showMessage("Password updated. Sign in with your new password.", "ok");
+          $("password").focus();
+        } else if (purpose === "sign-in") {
+          await authCall("sign-in/email-otp", { method: "POST", body: JSON.stringify(data) });
+          await requireSession();
+        } else {
+          await authCall("email-otp/verify-email", { method: "POST", body: JSON.stringify(data) });
+          const session = await checkProfile();
+          if (!session?.redirected && !session?.profileRequired) {
+            backToSignIn();
+            showMessage("Email verified. Sign in with your password to continue.", "ok");
+            $("password").focus();
+          }
+        }
       } catch (error) {
-        showMessage(error.message || "Email verification failed. Check the code and try again.", "error");
+        showMessage(error.message || "Check your code and try again.", "error");
       } finally {
         $("emailVerifySubmit").disabled = false;
+        $("emailVerifyBack").disabled = false;
       }
     });
 
     $("emailResend").addEventListener("click", async () => {
       if (Date.now() < resendCooldownUntil) return;
       $("emailResend").disabled = true;
+      $("emailVerifyBack").disabled = true;
+      $("emailVerifySubmit").disabled = true;
       try {
         await sendEmailVerificationOtp();
-        showMessage("A new verification code has been sent.", "ok");
-      } catch (error) {
-        showMessage(error.message || "Could not resend the verification code.", "error");
+        $("emailOtp").value = "";
+        $("emailOtp").focus();
+        showMessage("Check your inbox for a new code.", "ok");
+      } catch {
+        showMessage("Could not resend the code. Please try again.", "error");
         $("emailResend").disabled = false;
+      } finally {
+        $("emailVerifyBack").disabled = false;
+        $("emailVerifySubmit").disabled = false;
       }
     });
+
     $("linkRequestForm").addEventListener("submit", async event => {
       event.preventDefault();
       $("linkRequestSubmit").disabled = true;
@@ -422,7 +518,9 @@
         $("linkCode").focus();
         showMessage(result.message, "ok");
       } catch (error) {
-        showMessage(error.message, "error");
+        showMessage(error.message === "SMS verification is currently unavailable."
+          ? "SMS recovery is unavailable. Try your original sign-in email or contact GoRide support before creating another profile."
+          : error.message, "error");
       } finally {
         $("linkRequestSubmit").disabled = false;
       }
@@ -469,27 +567,27 @@
         $("profileSubmit").disabled = false;
       }
     });
+    $("tabSignin").addEventListener("click", () => { setMode("signin"); $("email").focus(); });
+    $("tabSignup").addEventListener("click", () => { setMode("signup"); $("name").focus(); });
+    const params = new URLSearchParams(location.search);
+    let wanted = params.get("role");
+    try {
+      wanted ||= sessionStorage.getItem("gorideSignupRole");
+      sessionStorage.removeItem("gorideSignupRole");
+    } catch {}
+    if (wanted === "driver" || wanted === "passenger") {
+      setMode("signup");
+      $("accountType").value = wanted;
+    } else {
+      setMode("signin");
+    }
+    if (params.has("google")) {
+      history.replaceState(null, "", "/auth.html");
+      showMessage("Google sign-in was cancelled or expired. Try again or use email.", "error");
+    }
     checkProfile().catch(error => showMessage(error.message, "error"));
-    setMode("signup");
-  </script>
-  <script>
-    // Tabs drive the existing sign-in / sign-up mode; the heading follows the mode.
+
     (function(){
-      var baseSetMode = setMode;
-      setMode = function(next){
-        baseSetMode(next);
-        var signup = next === "signup";
-        $("tabSignup").setAttribute("aria-selected", String(signup));
-        $("tabSignin").setAttribute("aria-selected", String(!signup));
-        $("authTitle").textContent = signup ? "Create your account" : "Welcome back";
-        $("authSub").textContent = signup ? "Passengers and drivers sign in here with email." : "Sign in with the email you registered.";
-      };
-      $("tabSignin").addEventListener("click", function(){ setMode("signin"); $("email").focus(); });
-      $("tabSignup").addEventListener("click", function(){ setMode("signup"); $("name").focus(); });
-      setMode(mode);
-      // Arriving from the app's mode switch: open sign-up with that account type chosen.
-      var wanted = new URLSearchParams(location.search).get("role");
-      if (wanted === "driver" || wanted === "passenger") { setMode("signup"); $("accountType").value = wanted; }
       var reveal = $("passwordReveal");
       reveal.addEventListener("click", function(){
         var show = $("password").type === "password";

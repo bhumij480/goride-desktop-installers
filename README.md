@@ -5,7 +5,7 @@ GoRide is a ride-booking web application prototype for passengers, drivers and a
 ## Current application features
 
 - Passenger, driver and admin views with role checks enforced by the server.
-- Email/password authentication through Neon Auth.
+- Google, email/password and one-time email code sign-in through Neon Auth.
 - Shared PostgreSQL records for users, driver applications, ride requests, ride status and driver availability.
 - Driver application review and status history.
 - Vehicle-based subscription selections:
@@ -54,10 +54,18 @@ Create or select a PostgreSQL database (Neon is supported). In `.env`, configure
 - `NEON_AUTH_COOKIE_SECRET`: random secret of at least 32 characters. Generate locally; never commit it.
 - `GORIDE_ADMIN_AUTH_USER_IDS`: comma-separated Neon Auth user IDs explicitly authorized for the GoRide admin portal. Never allowlist an email address or a user-controlled value.
 
+### Sign-in and account recovery
+
+Returning passengers and drivers should use the email from their original account. They can continue with Google, enter their password, or choose **Email me a code**. **Forgot password?** sends a separate code for setting a new password. GoRide resolves the profile from the signed Neon session after each method. A matching email in the browser never grants profile access.
+
+For an older phone-only profile, first verify a Google or email identity. Then choose **Link an existing GoRide account** and verify the original phone number by SMS. This preserves the profile and ride history. If the profile was already linked, use its original sign-in identity. If SMS delivery is off, restore delivery before attempting a phone-only recovery.
+
+In Neon Auth, enable Google and email OTP on the same branch as the database. Register the exact public origin as a trusted domain. Google returns to the Neon Auth provider callback, then Neon redirects to `/api/auth/google/callback` on the trusted GoRide origin. The server exchanges the verifier and sends the browser back to `/auth.html` without the verifier. Use dedicated Google OAuth credentials and a custom mail provider before public launch, following the [Neon production checklist](https://neon.com/docs/auth/production-checklist).
+
 ### Security settings and administrator setup
 
 1. Apply migration `029_security_controls` with `npm run db:migrate` and verify it with `npm run db:check`. The app database role needs read and write access to `admin_grants` and `auth_rate_limits`. Keep both tables private.
-2. In production set `NODE_ENV=production` and `GORIDE_PUBLIC_ORIGIN` to the public HTTPS origin, for example `https://ride.example.com`. If unset, Vercel uses its deployment URL. Configure the custom domain explicitly when using one. The proxy must preserve the public Host header. Writes require the exact Origin, or a matching Referer if Origin is absent.
+2. In production set `NODE_ENV=production` and `GORIDE_PUBLIC_ORIGIN` to the public HTTPS origin, for example `https://ride.example.com`. If unset, production on Vercel uses `VERCEL_PROJECT_PRODUCTION_URL` and falls back to `VERCEL_URL`. Previews default to their own `VERCEL_URL`. The proxy must preserve the public Host header. Writes require the exact Origin, or a matching Referer if Origin is absent.
 3. Create a separate verified Neon Auth account per staff member. Put the immutable IDs in `GORIDE_ADMIN_AUTH_USER_IDS`. Use dedicated staff identities without passenger or driver profiles.
 4. In your deployment secret manager set `GORIDE_ADMIN_TOTP_SECRETS` to a JSON object mapping each allowed ID to its own random 20-byte secret encoded as 32 uppercase Base32 characters. Enroll each staff member privately in an authenticator app with the matching secret (SHA-1, six digits, 30 seconds). Never commit these secrets or send the whole mapping to a client. Missing, malformed or shared keys deny access.
 5. Open `/admin` and enter the verified email, password, current code and a unique contact phone on first sign-in. A single unlinked legacy admin can be assigned automatically only when there is exactly one allowed identity and one admin profile. Resolve ambiguous legacy assignments with a trusted operator before enabling additional staff.

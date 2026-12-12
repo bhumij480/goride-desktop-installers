@@ -35,7 +35,7 @@ test("new profiles cannot self-assign admin or claim an existing phone", () => {
   assert.match(read("lib/admin-access.js"), /GORIDE_ADMIN_AUTH_USER_IDS/);
   assert.match(server, /select 1 from users where phone = \$1/);
   assert.match(server, /pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)/);
-  assert.match(server, /phone verification and account linking/);
+  assert.match(server, /original email|original sign-in email/);
 });
 
 test("database prevents more than one active ride per driver across arrival and trip", () => {
@@ -124,6 +124,15 @@ test("returning users can use the same login screen for Google, codes, passwords
     assert.ok(authPage.includes('"' + path + '"'), path);
   }
   assert.doesNotMatch(authPage, /localStorage|debugOtp/);
+});
+
+test("customer recovery uses the signed-in email and keeps staff sign-in separate", () => {
+  assert.doesNotMatch(authPage, /staff portal|Administrator access|linkPhone|SMS recovery|verify your old phone/i);
+  assert.ok(authPage.includes('id="linkEmail"'));
+  assert.ok(authPage.includes('"/api/auth/link/email/request"'));
+  assert.ok(authPage.includes('"/api/auth/link/email/verify"'));
+  assert.ok(authPage.includes("emailLinkAvailable"));
+  assert.ok(authPage.includes('id="phone"'));
 });
 
 test("Neon Auth signup keeps an actionable email OTP verification flow", () => {

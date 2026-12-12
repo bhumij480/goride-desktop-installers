@@ -28,6 +28,20 @@ test("direct development requests must still match the local port", () => {
   assert.equal(isTrustedWrite(request({ origin, host: "127.0.0.1:4000" }), { NODE_ENV: "test" }), false);
 });
 
+test("production writes use the Vercel public domain while previews stay isolated", () => {
+  const env = {
+    NODE_ENV: "production", VERCEL_ENV: "production",
+    VERCEL_PROJECT_PRODUCTION_URL: "ride.test", VERCEL_URL: "deploy.test"
+  };
+  const site = request({ origin: "https://ride.test" });
+  const preview = request({ host: "deploy.test", origin: "https://deploy.test" });
+  assert.equal(isTrustedWrite(site, env), true);
+  assert.equal(isTrustedWrite(preview, env), false);
+  assert.equal(isTrustedWrite(site, { ...env, GORIDE_PUBLIC_ORIGIN: "https://custom.test" }), false);
+  assert.equal(isTrustedWrite(site, { ...env, VERCEL_ENV: "preview" }), false);
+  assert.equal(isTrustedWrite(preview, { ...env, VERCEL_ENV: "preview" }), true);
+});
+
 test("only trusted peers can supply the client address, starting with the closest proxy", () => {
   const req = request({ "x-forwarded-for": "192.0.2.40, 192.0.2.60" });
   assert.equal(clientAddress(req, {}), "192.0.2.8");

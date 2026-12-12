@@ -114,6 +114,18 @@ test("driver insights require an authenticated driver, a private token and aggre
 });
 
 
+test("returning users can use the same login screen for Google, codes, passwords and recovery", () => {
+  assert.ok(authPage.includes('id="tabSignin" aria-selected="true"'));
+  assert.ok(authPage.includes('id="googleSignIn"'));
+  assert.ok(authPage.includes('id="emailSignInCode"'));
+  assert.ok(authPage.includes('id="forgotPassword"'));
+  assert.ok(authPage.includes('id="linkVerifyForm"'));
+  for (const path of ["sign-in/social", "sign-in/email", "sign-in/email-otp", "email-otp/request-password-reset", "email-otp/reset-password"]) {
+    assert.ok(authPage.includes('"' + path + '"'), path);
+  }
+  assert.doesNotMatch(authPage, /localStorage|debugOtp/);
+});
+
 test("Neon Auth signup keeps an actionable email OTP verification flow", () => {
   assert.ok(authPage.includes('id="emailVerifyForm"'));
   assert.ok(authPage.includes('"email-otp/verify-email"'));

@@ -24,11 +24,11 @@ Recommended/optional:
 - `APP_PORT=3000`.
 - `HOST=0.0.0.0` for local-network testing.
 - `PG_POOL_MAX=5`.
-- `GORIDE_ADMIN_AUTH_USER_IDS`: trusted Neon Auth user IDs allowed to map to the configured admin row.
+- `GORIDE_ADMIN_AUTH_USER_IDS`: verified staff IDs. Configure per-person `GORIDE_ADMIN_TOTP_SECRETS` and the public `GORIDE_PUBLIC_ORIGIN` as documented in README.md.
 - `SEED_ADMIN=false` by default. Set to true only for a controlled initial admin setup, together with `ADMIN_NAME`, `ADMIN_PHONE` and a strong `ADMIN_PASSWORD` of at least 12 characters.
 - `NEON_REALTIME_URL` and `NEON_REALTIME_SECRET` are optional server-side Realtime demo configuration. Never expose the secret in browser code.
 - `GORIDE_OTP_SECRET` is required for phone-OTP account linking; keep it server-side and separate from the Neon Auth cookie secret.
-- `SMS_PROVIDER=mock` is for local/demo testing only. Configure a real SMS provider token only in the deployment environment when live delivery is explicitly enabled.
+- `SMS_PROVIDER=mock` requires explicit test or development mode. Configure a real SMS provider token only in the deployment environment when live delivery is explicitly enabled.
 
 Copy `.env.example` to `.env` locally. Never commit `.env` or paste credentials into chat or source files.
 
@@ -106,8 +106,8 @@ The server runs pending migrations during startup. Use a disposable database or 
 - New profiles may be Passenger or Driver applicant only. Admin is never a browser-selectable role.
 - Typing a phone number alone does not claim an existing account. Passenger and driver profiles
   are linked only after phone-OTP verification (see Phase 2 below).
-- Admin mapping requires an exact Neon Auth user ID in `GORIDE_ADMIN_AUTH_USER_IDS` and
-  exactly one existing admin row.
+- Admin access requires a verified, allowlisted Neon identity and a session-bound MFA grant.
+  Migration 029 adds these grants and shared authentication counters.
 - The old phone/password API routes return HTTP 410. The legacy `sessions` table is retained
   for historical compatibility but is no longer the API authentication source.
 
@@ -159,9 +159,9 @@ Migration 012 adds short-lived account-link challenges and an audit trail. The A
 
 - `POST /api/auth/link/request` — a signed-in, not-yet-linked Neon Auth identity requests a code for a legacy Nepali mobile number.
 - `POST /api/auth/link/verify` — verifies the one-time code and transactionally attaches the Auth identity to the existing passenger or driver profile.
-- `POST /api/auth/link/admin` — links the existing admin row only when the signed-in Neon Auth user ID is explicitly present in `GORIDE_ADMIN_AUTH_USER_IDS`. Admin phone numbers are not eligible for OTP self-linking.
+- `POST /api/auth/link/admin` — requires an active staff session with completed MFA and confirms the individual profile link. Admin phone numbers are not eligible for OTP self-linking.
 
-OTP codes are HMAC-digested (never stored in plaintext), expire after five minutes, allow at most five attempts, and are throttled to three requests per identity/hour, five requests per phone/hour, and one request per identity/minute. A code is consumed exactly once. Requests for unmatched/ineligible profiles receive the same generic response. Development mock mode returns a debug code only outside production. Production must use a real provider or keep SMS disabled.
+OTP codes are HMAC-digested (never stored in plaintext), expire after five minutes, allow at most five attempts, and are throttled to three requests per identity/hour, five requests per phone/hour, and one request per identity/minute. A code is consumed exactly once. Requests for unmatched/ineligible profiles receive the same generic response. No mode returns an OTP to the client. Production must use a real provider or keep SMS disabled.
 
 Never put `GORIDE_OTP_SECRET`, `KUSHA_SMS_API_TOKEN` or other SMS provider tokens, or `NEON_AUTH_COOKIE_SECRET` in source control. Set them as server-side environment secrets. Do not send live SMS during automated tests.
 

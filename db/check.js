@@ -42,9 +42,17 @@ async function main() {
     "019_admin_action_log",
     "020_assistive_features",
     "021_driver_gender",
-    "022_destination_coords"
+    "022_destination_coords",
+    "024_sequential_driver_offers",
+    "025_ind_dispatch_indexes",
+    "026_ind_adaptive_radius",
+    "027_any_verified_account_can_book",
+    "028_user_profile_photo",
+    "029_security_controls"
   ];
   const expectedIndexes = [
+    "admin_grants_expiry",
+    "auth_rate_limits_expiry",
     "driver_locations_updated_idx",
     "driver_locations_user_id_uidx",
     "driver_status_user_id_uidx",

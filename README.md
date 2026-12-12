@@ -54,15 +54,20 @@ Create or select a PostgreSQL database (Neon is supported). In `.env`, configure
 - `NEON_AUTH_COOKIE_SECRET`: random secret of at least 32 characters. Generate locally; never commit it.
 - `GORIDE_ADMIN_AUTH_USER_IDS`: comma-separated Neon Auth user IDs explicitly authorized for the GoRide admin portal. Never allowlist an email address or a user-controlled value.
 
-### Administrator setup
+### Security settings and administrator setup
 
-1. Create the administrator identity in the project's Neon Auth instance.
-2. Copy its immutable Neon Auth user ID from the trusted Auth user-management view.
-3. Set `GORIDE_ADMIN_AUTH_USER_IDS` on the deployment to that ID (comma-separated only if multiple named administrators are intentionally authorized).
-4. Open `/admin` and sign in with that Neon Auth email and password. On a clean database reset, the first allowlisted sign-in creates the single GoRide admin profile and asks for its contact phone. If exactly one legacy admin profile already exists, the allowlisted identity is linked to that profile instead.
-5. Keep the allowlist server-side, restrict deployment-variable access, and remove IDs promptly when staff access is revoked.
+1. Apply migration `029_security_controls` with `npm run db:migrate` and verify it with `npm run db:check`. The app database role needs read and write access to `admin_grants` and `auth_rate_limits`. Keep both tables private.
+2. In production set `NODE_ENV=production` and `GORIDE_PUBLIC_ORIGIN` to the public HTTPS origin, for example `https://ride.example.com`. If unset, Vercel uses its deployment URL. Configure the custom domain explicitly when using one. The proxy must preserve the public Host header. Writes require the exact Origin, or a matching Referer if Origin is absent.
+3. Create a separate verified Neon Auth account per staff member. Put the immutable IDs in `GORIDE_ADMIN_AUTH_USER_IDS`. Use dedicated staff identities without passenger or driver profiles.
+4. In your deployment secret manager set `GORIDE_ADMIN_TOTP_SECRETS` to a JSON object mapping each allowed ID to its own random 20-byte secret encoded as 32 uppercase Base32 characters. Enroll each staff member privately in an authenticator app with the matching secret (SHA-1, six digits, 30 seconds). Never commit these secrets or send the whole mapping to a client. Missing, malformed or shared keys deny access.
+5. Open `/admin` and enter the verified email, password, current code and a unique contact phone on first sign-in. A single unlinked legacy admin can be assigned automatically only when there is exactly one allowed identity and one admin profile. Resolve ambiguous legacy assignments with a trusted operator before enabling additional staff.
+6. Remove the retired shared admin name, number, password and session secret from deployment settings. The old cookie cannot authorize a request. Each new grant is valid for up to eight hours within one Neon session. Both logout routes revoke it server-side. To remove staff access, remove their ID and key and refresh all instances. Revoke their Neon sessions and outstanding database grants before re-enabling the identity.
 
-The admin portal does not use the retired database-backed password/session login. API identity and admin authorization are resolved from the signed Neon Auth session plus the server-side user-ID allowlist.
+Authentication counters are shared in Postgres. Admin verification permits eight requests per 15 minutes per client address and per staff ID. Other authentication routes allow 20 requests per minute per address, excluding sign-out. By default the app uses the socket peer. Behind a reverse proxy set `GORIDE_TRUSTED_PROXIES` to the comma-separated addresses of trusted hops only, and configure them to replace or append the verified client address to X-Forwarded-For. Otherwise clients behind a proxy may share a limit.
+
+SMS defaults to disabled. Set `SMS_PROVIDER=kusha` with its server-side token for delivery. Mock mode requires explicit `NODE_ENV=test` or `development` and never exposes the code in an API response.
+
+For the end-to-end checks run `npm run e2e:admin-audit` against a **freshly migrated, disposable loopback database**. It creates fixture data and runs three local app processes with a test identity provider.
 
 Then run:
 

@@ -17,7 +17,7 @@
  * Required env:
  *   DEV_AUTH_PORT   port to listen on (loopback only)
  * Optional env:
- *   DEV_AUTH_EMAILS comma list of test emails (default: the three below)
+ *   DEV_AUTH_EMAILS comma list of test emails (defaults to the fixtures below)
  *
  * Refuses to start in production or without DEV_AUTH_PORT.
  */
@@ -36,6 +36,7 @@ if (!PORT) {
 
 // Test identities. The id is stored in users.neon_auth_user_id by the seed script.
 const IDENTITIES = {
+  "admin@goride.test": { id: "dev-admin-0001", name: "Local Admin" },
   "passenger@goride.test": { id: "dev-passenger-0001", name: "Asha Passenger" },
   "driver@goride.test": { id: "dev-driver-0001", name: "Bikash Driver" },
   "driver2@goride.test": { id: "dev-driver-0002", name: "Sita Rana" }

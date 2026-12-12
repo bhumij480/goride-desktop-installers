@@ -106,6 +106,6 @@
   $("adminOpsSearch").addEventListener("input",e=>{state.query=e.target.value.trim();state.page=1;clearTimeout(searchTimer);searchTimer=setTimeout(load,250);});
   document.querySelectorAll("[data-ops-section]").forEach(b=>b.addEventListener("click",()=>chooseSection(b.dataset.opsSection)));
   setFilters();
-  document.addEventListener("goride:authenticated",e=>{if(e.detail?.role==="admin")load();});
+  window.addEventListener("goride:authenticated",e=>{if(e.detail?.role==="admin")load();});
   if(window.GoRide?.getSession?.()?.role==="admin")load();
 })();

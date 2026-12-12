@@ -22,8 +22,9 @@
     "@neon/auth": "^0.8.2",
     "@neon/config": "^1.14.17",
     "@neon/env": "^2.1.20",
-    "pg": "^8.16.3",
     "@neon/realtime": "^0.2.2",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "otpauth": "9.4.1",
+    "pg": "^8.16.3"
   }
 }

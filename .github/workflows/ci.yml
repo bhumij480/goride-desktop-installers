@@ -39,6 +39,7 @@ jobs:
       - run: npm run db:migrate
       - run: npm run db:check
       - run: npm run db:smoke
+      - run: npm run e2e:admin-audit
       - run: node --check server.js
       - run: node --check lib/neon-auth.js
       - run: node --check public/app.js

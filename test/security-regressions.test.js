@@ -12,17 +12,14 @@ const matching = read("lib/matching.js");
 const local = read("public/local-features.js");
 const authPage = read("public/auth.html");
 
-test("Neon Auth and the dedicated admin session are separate API identities", () => {
+test("admin access requires a verified Neon session and a server-side MFA grant", () => {
+  const access = read("lib/admin-access.js");
   assert.match(server, /where u\.neon_auth_user_id = \$1/);
-  assert.doesNotMatch(server, /where s\.token = \$1/);
   assert.match(server, /getNeonAuthSession\(req\)/);
-  assert.match(server, /const ADMIN_COOKIE = "goride_admin_session"/);
-  assert.match(server, /function verifyAdminToken\(token\)/);
-  assert.match(server, /async function currentAdminUser\(req\)/);
-  assert.match(server, /adminUser = \(isAdminRoute \|\| pathname === "\/api\/admin\/session"\) \? await currentAdminUser\(req\) : null/);
-  assert.match(server, /authSession = pathname === "\/api\/health" \|\| isAdminRoute \|\| pathname === "\/api\/admin\/session" \? null : await getNeonAuthSession\(req\)/);
-  assert.match(server, /allowedAdminIds\.has\(authUser\.id\)/);
-  assert.match(server, /goride-admin-bootstrap/);
+  assert.match(server, /adminAccess\.authorized\(db, req, authSession, profileUser\)/);
+  assert.match(access, /auth_session_id = \$4/);
+  assert.match(access, /revoked_at is null and expires_at > now\(\)/);
+  assert.doesNotMatch(server + access, /GORIDE_ADMIN_PASSWORD|GORIDE_ADMIN_NUMBER|verifyAdminToken/);
 });
 
 test("admin sessions can open the public app while non-admins remain at the admin login", () => {
@@ -35,7 +32,7 @@ test("admin sessions can open the public app while non-admins remain at the admi
 
 test("new profiles cannot self-assign admin or claim an existing phone", () => {
   assert.match(server, /\["passenger", "driver"\]\.includes\(role\)/);
-  assert.match(server, /GORIDE_ADMIN_AUTH_USER_IDS/);
+  assert.match(read("lib/admin-access.js"), /GORIDE_ADMIN_AUTH_USER_IDS/);
   assert.match(server, /select 1 from users where phone = \$1/);
   assert.match(server, /pg_advisory_xact_lock\(hashtextextended\(\$1, 0\)\)/);
   assert.match(server, /phone verification and account linking/);
@@ -158,8 +155,8 @@ test("ride actions enforce role, ride ownership, and assigned-driver checks", ()
 
 test("admin APIs use the dedicated admin cookie and never accept a passenger or driver session", () => {
   assert.match(server, /const isAdminRoute = pathname\.startsWith\("\/api\/admin\/"\) \|\| applicationReviewRoute/);
-  assert.match(server, /const adminUser = \(isAdminRoute \|\| pathname === "\/api\/admin\/session"\) \? await currentAdminUser\(req\) : null/);
-  assert.match(server, /const authSession = pathname === "\/api\/health" \|\| isAdminRoute \|\| pathname === "\/api\/admin\/session" \? null : await getNeonAuthSession\(req\)/);
+  assert.match(server, /if \(profileUser\?\.role === "admin"\)/);
+  assert.match(server, /else if \(isAdminRoute\) \{\s*user = null/);
   assert.ok(server.includes('const applicationReviewRoute = req.method === "PATCH"'));
 });
 

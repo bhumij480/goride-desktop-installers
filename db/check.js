@@ -48,11 +48,13 @@ async function main() {
     "026_ind_adaptive_radius",
     "027_any_verified_account_can_book",
     "028_user_profile_photo",
-    "029_security_controls"
+    "029_security_controls",
+    "030_trip_options"
   ];
   const expectedIndexes = [
     "admin_grants_expiry",
     "auth_rate_limits_expiry",
+    "trip_options_share_hash_key",
     "driver_locations_updated_idx",
     "driver_locations_user_id_uidx",
     "driver_status_user_id_uidx",
@@ -83,7 +85,7 @@ async function main() {
     version => !applied.rows.some(row => row.version === version)
   );
   const missingChecksums = applied.rows.filter(row => !row.checksum).map(row => row.version);
-  const expectedTriggers = ["rides_status_transition_guard"];
+  const expectedTriggers = ["rides_status_transition_guard", "rides_trip_options_guard"];
   const triggerRows = await db.query(
     "select tgname from pg_trigger where not tgisinternal and tgname = any($1::text[])",
     [expectedTriggers]

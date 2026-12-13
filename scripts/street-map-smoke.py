@@ -107,12 +107,18 @@ with sync_playwright() as playwright:
         page.locator("#pickupSuggestionBox button").first.click()
         page.locator(".pickup-note summary").click()
         page.locator("#pickupNote").fill("Meet by the sign")
+        page.locator("#verifyPickup").check()
+        page.locator(".ride-preferences summary").click()
+        page.locator("#quietRide").check()
+        page.locator("#chatOnly").check()
+        expect(page.locator("#preferenceSummary")).to_have_text("Quiet · Chat")
         quote = page.locator("#fare").inner_text()
         page.locator("#bookingForm button[type=submit]").click()
         expect(page.locator("#rideStatus")).to_contain_text("LOCAL-1")
         assert len(rides) == 1 and rides[0]["pickupCoords"] == {"lat": 26.48139, "lng": 87.26389}
         assert rides[0]["destinationCoords"] == {"lat": 26.4451847, "lng": 87.2800537}
         assert rides[0]["pickupNote"] == "Meet by the sign"
+        assert all(rides[0][key] for key in ("verifyPickup", "quietRide", "chatOnly"))
         assert quote == f"NPR {rides[0]['expectedFare']}"
         expect(page.locator("#bookingForm button[type=submit]")).to_be_disabled()
         expect(page.locator("#passengerActiveRide")).to_contain_text("No one has accepted")
@@ -123,6 +129,9 @@ with sync_playwright() as playwright:
         expect(page.locator("#pickup")).to_have_value("Arniko College")
         expect(page.locator("#destination")).to_have_value("Biratnagar Airport")
         expect(page.locator("#pickupNote")).to_have_value("")
+        expect(page.locator("#verifyPickup")).not_to_be_checked()
+        expect(page.locator("#quietRide")).not_to_be_checked()
+        expect(page.locator("#chatOnly")).not_to_be_checked()
         expect(page.locator("#fare")).to_have_text(quote)
         expect(query).to_have_value("Biratnagar Airport")
         capture("return")

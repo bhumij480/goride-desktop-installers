@@ -357,13 +357,14 @@ async function main() {
     });
     assert.equal(cancel.status, 200, cancel.text);
     await client.query(
-      `insert into driver_applications (id, phone, name, vehicle, subscription_plan, status)
-       values ($1, $2, 'Trip driver', 'Car', 'demo_free', 'approved')`,
+      `insert into driver_applications (id, phone, name, vehicle, vehicle_number, vehicle_model, vehicle_color, subscription_plan, status)
+       values ($1, $2, 'Trip driver', 'Car', 'TEST 123', 'Alto', 'Silver', 'demo_free', 'approved')`,
       ["E2E-TRIP-" + Date.now(), driverPhone]
     );
     assert.equal((await post(port, "/api/driver/availability", driverCookie, { online: true })).status, 200);
     assert.equal((await post(port, "/api/locations", driverCookie, trip.pickupCoords)).status, 200);
-    const next = await book(peer, { vehicle: "Car", expectedFare: 208, pickupNote: "Meet by the west gate" });
+    const next = await book(peer, { vehicle: "Car", expectedFare: 208, pickupNote: "Meet by the west gate",
+      verifyPickup: true, quietRide: true, chatOnly: true });
     assert.equal(next.status, 200, next.text);
     assert.equal(next.json.fare, 208);
     const offered = await request(port, "/api/state", { cookie: driverCookie });
@@ -371,6 +372,9 @@ async function main() {
     assert.ok(offer?.offerExpiresAt, "nearby approved driver should get a live offer");
     assert.deepEqual(offer.chat, []);
     assert.equal(offer.passengerPhone, "");
+    assert.equal(offer.pickupPin, undefined);
+    assert.equal(offer.quietRide, undefined);
+    assert.equal(offer.chatOnly, undefined);
     const waiting = await request(peer, "/api/state", { cookie: passengerCookie });
     assert.equal(waiting.json.rides.find(r => r.id === next.json.id).hasLiveOffer, true);
     const advance = (action, cookie = driverCookie, extra = {}) =>
@@ -378,6 +382,26 @@ async function main() {
     const acceptedRide = await advance("accept");
     assert.equal(acceptedRide.status, 200, acceptedRide.text);
     assert.equal(acceptedRide.json.chat[0].text, "Meet by the west gate");
+    const currentTrip = async cookie => {
+      const snapshot = await request(peer, "/api/state", { cookie });
+      return snapshot.json.rides.find(ride => ride.id === next.json.id);
+    };
+    const passengerView = await currentTrip(passengerCookie);
+    assert.equal(passengerView.driverVehicle.plate, "TEST 123");
+    assert.equal(passengerView.pickupPin, undefined);
+    assert.equal((await currentTrip(driverCookie)).quietRide, true);
+    assert.equal((await currentTrip(driverCookie)).chatOnly, true);
+    assert.equal((await advance("share")).status, 403);
+    const share = async () => (await advance("share", passengerCookie)).json.token;
+    const follow = token => post(peer, "/api/trip-status", null, { token });
+    const original = await share();
+    assert.match(original, /^[\w-]{43}$/);
+    assert.equal((await follow(original)).json.status, "accepted");
+    const replacement = await share();
+    assert.equal((await follow(original)).status, 404);
+    assert.equal((await advance("stop_share", passengerCookie)).status, 200);
+    assert.equal((await follow(replacement)).status, 404);
+    const token = await share();
     const reply = await advance("chat", passengerCookie, { message: "Blue bag" });
     assert.equal(reply.status, 200, reply.text);
     const assigned = await request(peer, "/api/state", { cookie: driverCookie });
@@ -385,12 +409,75 @@ async function main() {
     assert.equal(chat[1].text, "Blue bag");
     assert.ok(chat.every(entry => !("senderPhone" in entry)));
     assert.equal((await advance("arrive")).status, 200);
-    assert.equal((await advance("start")).status, 200);
+    const pin = (await currentTrip(passengerCookie)).pickupPin;
+    assert.match(pin, /^\d{4}$/);
+    assert.equal((await currentTrip(driverCookie)).pickupPin, undefined);
+    assert.equal((await advance("start", passengerCookie, { pickupPin: pin })).status, 403);
+    // A pre-upgrade server cannot skip verification on an opted-in ride.
+    await assert.rejects(
+      client.query("update rides set status = 'in_progress', started_at = now() where id = $1", [next.json.id]),
+      /Verify the pickup PIN/
+    );
+    assert.equal((await advance("start")).status, 400);
+    const wrong = pin === "1000" ? "2000" : "1000";
+    const start = (server, pickupPin) => request(server, "/api/rides/" + next.json.id, {
+      method: "PATCH", cookie: driverCookie, body: { action: "start", pickupPin }
+    });
+    const failed = await Promise.all([port, peer, port, peer, port].map(server => start(server, wrong)));
+    assert.ok(failed.every(r => r.status === 409 || r.status === 429));
+    assert.equal((await start(peer, pin)).status, 429);
+    assert.equal((await advance("reset_pin")).status, 403);
+    assert.equal((await advance("reset_pin", passengerCookie)).status, 200);
+    const refreshed = (await currentTrip(passengerCookie)).pickupPin;
+    assert.notEqual(refreshed, pin);
+    assert.equal((await start(port, pin)).status, 409);
+    const starts = await Promise.all([start(port, refreshed), start(peer, refreshed)]);
+    assert.deepEqual(starts.map(r => r.status).sort(), [200, 409]);
+    assert.equal((await currentTrip(passengerCookie)).pickupPin, undefined);
+    assert.equal((await follow(token)).json.remainingKm, null);
+    assert.equal((await post(peer, "/api/locations", driverCookie, trip.pickupCoords)).status, 200);
+    assert.deepEqual((await follow(token)).json, { status: "in_progress", vehicle: "Car", remainingKm: 3 });
+    // Migration 006 timestamps every UPDATE. Insert an old fixture instead.
+    const stale = await client.query(
+      `with sample as (delete from driver_locations where phone = $1 returning *)
+       insert into driver_locations (id, name, phone, role, lat, lng, updated_at)
+       select id, name, phone, role, lat, lng, now() - interval '3 minutes' from sample
+       returning updated_at < now() - interval '2 minutes' as stale`, [driverPhone]
+    );
+    assert.equal(stale.rows[0].stale, true);
+    assert.equal((await follow(token)).json.remainingKm, null);
     assert.equal((await book(peer)).status, 409);
     const completed = await advance("complete");
     assert.equal(completed.status, 200, completed.text);
     assert.equal(completed.json.driverEarning, 187);
     assert.equal(completed.json.commission, 21);
+    assert.deepEqual((await follow(token)).json, { status: "completed" });
+    await client.query("update trip_options set share_expires_at = now() where ride_id = $1", [next.json.id]);
+    assert.equal((await follow(token)).status, 404);
+    assert.equal((await follow("invalid")).status, 404);
+    assert.equal((await advance("share", passengerCookie)).status, 409);
+    const otherTrip = async () => {
+      await post(port, "/api/driver/availability", driverCookie, { online: true });
+      await post(port, "/api/locations", driverCookie, trip.pickupCoords);
+      const booked = await book(port, { vehicle: "Car", expectedFare: 208 });
+      assert.equal(booked.status, 200, booked.text);
+      const act = (action, cookie = driverCookie) => request(peer, "/api/rides/" + booked.json.id, {
+        method: "PATCH", cookie, body: { action }
+      });
+      const accepted = await act("accept");
+      assert.equal(accepted.status, 200, accepted.text);
+      return act;
+    };
+    const cancelTrip = await otherTrip();
+    const cancelledToken = (await cancelTrip("share", passengerCookie)).json.token;
+    assert.equal((await cancelTrip("cancel", passengerCookie)).status, 200);
+    assert.deepEqual((await follow(cancelledToken)).json, { status: "cancelled" });
+    const noPin = await otherTrip();
+    assert.equal((await noPin("arrive")).status, 200);
+    assert.equal((await noPin("start")).status, 200);
+    assert.equal((await noPin("complete")).status, 200);
+    console.log("PIN database guard, cancelled links and opt-out trip passed.");
+    console.log("Private preferences, pickup PIN, locked retries, revocation and link expiry passed.");
     console.log("Dispatch, private pickup notes, chat, ride lifecycle and driver earnings passed.");
     console.log("Fare validation, concurrent booking and rebooking passed across two servers.");
     // Start an independent rate-limit window for the recovery scenario.

@@ -247,6 +247,15 @@ function syncBookingButton() {
 }
 
 vehicle.addEventListener("change", updateFare);
+function updatePreferences() {
+  if (!$("preferenceSummary")) return;
+  $("preferenceSummary").textContent = [
+    $("quietRide").checked ? "Quiet" : "",
+    $("chatOnly").checked ? "Chat" : ""
+  ].filter(Boolean).join(" · ");
+}
+for (const id of ["quietRide", "chatOnly"]) $(id)?.addEventListener("change", updatePreferences);
+updatePreferences();
 for (const id of ["pickup", "destination"]) {
   $(id).addEventListener("input", () => {
     if (!sendingRide) setStatus("");
@@ -289,6 +298,7 @@ $("bookingForm").addEventListener("submit", async event => {
       method: "POST",
       body: { pickup, destination, vehicle: vehicle.value, payment: $("paymentMethod").value,
         requestedFemaleDriver: Boolean($("preferFemaleDriver")?.checked),
+        verifyPickup: $("verifyPickup")?.checked, quietRide: $("quietRide")?.checked, chatOnly: $("chatOnly")?.checked,
         pickupNote: $("pickupNote")?.value.trim(), pickupCoords, destinationCoords, expectedFare }
     });
     // A poll started before the POST must not erase our newly saved ride.
@@ -308,6 +318,10 @@ $("bookingForm").addEventListener("submit", async event => {
     syncBookingButton();
   }
 
+  for (const id of ["verifyPickup", "quietRide", "chatOnly"]) {
+    if ($(id)) $(id).checked = false;
+  }
+  updatePreferences();
   if ($("pickupNote")) {
     $("pickupNote").value = "";
     $("pickupNote").closest("details").open = false;
@@ -434,10 +448,11 @@ $("applicationForm").addEventListener("submit", async event => {
 
 async function rideAction(id, action, extra = {}) {
   const actionButtons = [...document.querySelectorAll("#requestCard button, #activeRide button, #passengerActiveRide button")];
-  actionButtons.forEach(button => { button.disabled = true; button.dataset.previousText = button.textContent; });
+  actionButtons.forEach(button => { button.disabled = true; });
   // Show errors on the card for this ride: a driver may also be the passenger on a ride they booked.
   const actedRide = (state.rides || []).find(ride => ride.id === id);
   const host = actedRide && actedRide.passengerPhone && actedRide.passengerPhone === getSession()?.phone ? $("passengerActiveRide") : $("activeRide");
+  host?.querySelector(".ride-action-error")?.remove();
   try {
     if (action === "accept" && $("requestCard")) {
       const button = $("acceptRide");
@@ -451,14 +466,26 @@ async function rideAction(id, action, extra = {}) {
       notice.setAttribute("role", "status");
       notice.textContent = "Ride accepted. Your active trip is now shown below.";
       $("activeRide")?.prepend(notice);
+      setTimeout(() => notice.remove(), 5000);
     }
+    return true;
   } catch (err) {
     const notice = document.createElement("p");
     notice.className = "ride-action-error";
     notice.setAttribute("role", "alert");
     notice.textContent = err.message || "The ride could not be updated. Please refresh and try again.";
     (host && !host.classList.contains("hidden") ? host : $("requestCard"))?.prepend(notice);
-    actionButtons.forEach(button => { button.disabled = false; if (button.dataset.previousText) button.textContent = button.dataset.previousText; });
+    if (action === "start") {
+      $("startPin")?.select();
+      await refresh().catch(() => {});
+    }
+    return false;
+  } finally {
+    actionButtons.forEach(button => {
+      if (!button.isConnected) return;
+      button.disabled = false;
+      if (button.id === "acceptRide") button.textContent = "Accept ride";
+    });
   }
 }
 
@@ -489,12 +516,131 @@ async function renderDriverSuggestions(){
  if(!ranked.length){host.innerHTML="<strong>No current demand signal</strong><p>Suggestions appear automatically when ride requests are available in the database.</p>";return;}
  const best=ranked[0];host.innerHTML=`<div class="suggestion-main"><span class="suggestion-pin">↗</span><div><strong>Move toward this pickup area</strong><h3>${escapeHTML(best.label)}</h3><p>${best.count} open request(s) · ${best.nearby} nearby driver(s)</p></div></div><p class="suggestion-advice">This area has the strongest current request-to-driver signal in available GoRide data.</p>`;
 }
-function renderChatPanel(ride,hostId){
- const host=$(hostId);if(!host||!ride)return;let panel=host.querySelector(".goride-chat-panel");
- if(!panel){panel=document.createElement("section");panel.className="goride-chat-panel panel";panel.style.marginTop="14px";host.appendChild(panel);}
- const messages=Array.isArray(ride.chat)?ride.chat:[];
- panel.innerHTML=`<h3>Ride chat</h3><div style="max-height:150px;overflow:auto;font-size:13px">${messages.map(m=>`<p><b>${escapeHTML(m.sender)}:</b> ${escapeHTML(m.text)}</p>`).join("")||"<p>No messages yet.</p>"}</div><form style="display:flex;gap:8px"><input maxlength="300" placeholder="Message your ride partner" required style="flex:1;min-width:0"><button class="primary-btn" type="submit">Send</button></form>`;
- panel.querySelector("form").addEventListener("submit",async e=>{e.preventDefault();const input=e.currentTarget.querySelector("input");const message=input.value.trim();if(message)await rideAction(ride.id,"chat",{message});});
+// Drafts stay local until the user presses Send. Both languages travel in the
+// normal ride chat, so no location or conversation goes to a translation API.
+const pickupPhrases = [
+  ["Which gate are you at?", "तपाईं कुन गेटमा हुनुहुन्छ?"],
+  ["I’m at the main gate.", "म मुख्य गेटमा छु।"],
+  ["I’ll be there in two minutes.", "म दुई मिनेटमा आइपुग्छु।"]
+];
+
+function renderChatPanel(ride, hostId) {
+  const host = $(hostId);
+  let panel = host.querySelector(".goride-chat-panel");
+  if (!panel) {
+    panel = document.createElement("section");
+    panel.className = "goride-chat-panel panel";
+    panel.innerHTML = `<h3>Ride chat</h3><div class="trip-messages" role="log" aria-label="Messages"></div>
+      ${["accepted", "arrived"].includes(ride.status)
+        ? `<details class="pickup-phrases"><summary>Quick replies · <span lang="ne">छिटो जवाफ</span></summary>
+            ${pickupPhrases.map(([en, ne], index) => `<button type="button" data-phrase="${index}">${en}<span lang="ne">${ne}</span></button>`).join("")}
+           </details>` : ""}
+      <form><input maxlength="300" aria-label="Message your ride partner" placeholder="Message your ride partner" required>
+      <button class="primary-btn" type="submit">Send</button></form>`;
+    host.appendChild(panel);
+    panel.querySelectorAll("[data-phrase]").forEach(button => {
+      button.onclick = () => {
+        const input = panel.querySelector("input");
+        const phrase = pickupPhrases[Number(button.dataset.phrase)].join(" ");
+        const draft = [input.value.trim(), phrase].filter(Boolean).join(" ");
+        if (draft.length <= input.maxLength) {
+          input.value = draft;
+          button.closest("details").open = false;
+        } else {
+          input.setCustomValidity("Shorten your draft before adding a quick reply.");
+          input.reportValidity();
+          input.setCustomValidity("");
+        }
+        input.focus();
+      };
+    });
+    panel.querySelector("form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const input = event.currentTarget.querySelector("input");
+      const message = input.value.trim();
+      if (message && await rideAction(ride.id, "chat", { message }) && input.value.trim() === message) input.value = "";
+    });
+  }
+  const messages = ride.chat || [];
+  const log = panel.querySelector(".trip-messages");
+  if (log.dataset.count === String(messages.length)) return;
+  log.dataset.count = String(messages.length);
+  log.innerHTML = messages.map(message =>
+    `<p><b>${escapeHTML(message.sender)}</b> ${escapeHTML(message.text)}</p>`
+  ).join("") || "<p>No messages yet.</p>";
+  log.scrollTop = log.scrollHeight;
+}
+
+function preferenceLabels(ride) {
+  const requests = [ride.quietRide && "Quiet ride", ride.chatOnly && "Use chat for pickup"].filter(Boolean);
+  return requests.length ? `<div class="trip-preferences">${requests.map(text => `<span>${text}</span>`).join("")}</div>` : "";
+}
+
+function passengerPickup(ride) {
+  const car = ride.driverVehicle;
+  const vehicleInfo = car
+    ? `<p class="trip-plate"><strong>${escapeHTML(car.plate)}</strong> ${escapeHTML([car.color, car.model].filter(Boolean).join(" "))}</p>`
+    : "";
+  let verification = "";
+  if (ride.pinLocked) {
+    verification = '<div class="pickup-check"><b>PIN locked</b><p>Check the vehicle before generating a new code.</p><button class="secondary-btn" id="resetPickup">Get a new PIN</button></div>';
+  } else if (ride.pickupPin) {
+    verification = `<div class="pickup-check"><span>Pickup PIN</span><strong class="pickup-code">${escapeHTML(ride.pickupPin)}</strong>
+      <p>Check the driver and plate first. Give this PIN in person only. Keep sign-in codes private.</p></div>`;
+  } else if (ride.pinRequired) {
+    verification = '<p class="pickup-check">Your pickup PIN will appear when the driver arrives.</p>';
+  }
+  return vehicleInfo + verification + preferenceLabels(ride);
+}
+
+function renderDriverTrip(active) {
+  const card = $("activeRide");
+  card.classList.toggle("hidden", !active);
+  if (!active) {
+    card.replaceChildren();
+    delete card.dataset.tripKey;
+    return;
+  }
+  // Keep the PIN and chat fields mounted during polling and incoming messages.
+  const key = [active.id, active.status, active.pinRequired, active.pinLocked, active.quietRide, active.chatOnly].join("|");
+  if (card.dataset.tripKey !== key) {
+    card.dataset.tripKey = key;
+    const nextStep = {
+      accepted: { action: "arrive", label: "Mark arrived", message: "Driver accepted · travelling to pickup" },
+      arrived: { action: "start", label: "Start trip", message: "Driver arrived · ready to start" },
+      in_progress: { action: "complete", label: "Complete trip", message: "Trip in progress" }
+    }[active.status];
+    const needsPin = active.status === "arrived" && active.pinRequired;
+    const pinField = needsPin && !active.pinLocked
+      ? `<label class="driver-pin" for="startPin">Passenger’s pickup PIN
+           <input id="startPin" inputmode="numeric" pattern="[0-9०-९]{4}" maxlength="4" required autocomplete="off" placeholder="4 digits">
+           <small>Ask in person at pickup. Never ask for a sign-in code.</small></label>`
+      : "";
+    card.innerHTML = `<span class="live-badge"><i></i> ${escapeHTML(nextStep.message)}</span>
+      <h3>Active passenger trip</h3>
+      <p><b>Passenger</b> ${escapeHTML(active.passengerName || "Passenger")}</p>
+      <p><b>Pickup</b> ${escapeHTML(driverPickupLabel(active.pickup))}</p>
+      <p><b>Destination</b> ${escapeHTML(active.destination)}</p>
+      <p><b>Vehicle</b> ${escapeHTML(active.vehicle)} · <b>Fare</b> ${money(active.fare)}</p>
+      <p class="fine-print">Ride ${escapeHTML(active.id)}</p>
+      ${preferenceLabels(active)}
+      ${active.pinRequired && !needsPin ? '<p class="pickup-check">A pickup PIN is required after arrival.</p>' : ""}
+      <form id="driverNextStep">${pinField}
+        ${active.pinLocked ? '<p class="pickup-check" role="status">PIN locked. Ask the passenger to generate a new one.</p>' : ""}
+        <div class="button-row">
+          ${active.pinLocked ? "" : `<button type="submit" id="advanceRide" class="primary-btn">${needsPin ? "Verify and start" : escapeHTML(nextStep.label)}</button>`}
+          <button type="button" id="cancelDriverRide" class="secondary-btn">Cancel ride</button>
+        </div>
+      </form>`;
+    $("driverNextStep").onsubmit = event => {
+      event.preventDefault();
+      if (!active.pinLocked) rideAction(active.id, nextStep.action, needsPin ? { pickupPin: $("startPin").value } : {});
+    };
+    $("cancelDriverRide").onclick = () => {
+      if (confirm("Cancel this ride? The passenger will be notified.")) rideAction(active.id, "cancel");
+    };
+  }
+  renderChatPanel(active, "activeRide");
 }
 
 async function changeApplicationStatus(id, status) {
@@ -752,18 +898,7 @@ function render() {
     $("acceptRide").onclick = () => rideAction(ride.id, "accept");
   }
 
-  $("activeRide").classList.toggle("hidden", !active);
-  if (active) {
-    const nextStep = {
-      accepted: { action: "arrive", label: "Mark arrived", message: "Driver accepted · travelling to pickup" },
-      arrived: { action: "start", label: "Start trip", message: "Driver arrived · ready to start" },
-      in_progress: { action: "complete", label: "Complete trip", message: "Trip in progress" }
-    }[active.status];
-    $("activeRide").innerHTML = `<span class="live-badge"><i></i> ${escapeHTML(nextStep.message)}</span><h3>Active passenger trip</h3><p><b>Passenger:</b> ${escapeHTML(active.passengerName || "Passenger")}</p><p><b>Pickup:</b> ${escapeHTML(driverPickupLabel(active.pickup))}</p><p><b>Destination:</b> ${escapeHTML(active.destination)}</p><p><b>Vehicle:</b> ${escapeHTML(active.vehicle)} · <b>Fare:</b> ${money(active.fare)}</p><p class="fine-print">Ride ID: ${escapeHTML(active.id)} · Status: ${escapeHTML(active.status.replace("_", " "))}</p><div class="button-row"><button id="advanceRide" class="primary-btn">${escapeHTML(nextStep.label)}</button><button id="cancelDriverRide" class="secondary-btn">Cancel ride</button></div>`;
-    $("advanceRide").onclick = () => rideAction(active.id, nextStep.action);
-    $("cancelDriverRide").onclick = () => { if (confirm("Cancel this ride? The passenger will be notified.")) rideAction(active.id, "cancel"); };
-    renderChatPanel(active, "activeRide");
-  }
+  renderDriverTrip(active);
 
   const ratedRides=state.rides.filter(r=>r.status==="completed"&&r.rating!=null);
   let ratingSummary=document.getElementById("driverRatingSummary");
@@ -809,7 +944,14 @@ function render() {
   let passengerRide=document.getElementById("passengerActiveRide");
   if(!passengerRide){passengerRide=document.createElement("section");passengerRide.id="passengerActiveRide";passengerRide.className="panel";history.after(passengerRide);}
   passengerRide.hidden=!passengerActive;
-  if(!passengerActive) passengerRide.dataset.tripKey="";
+  window.dispatchEvent(new CustomEvent("goride:current-trip", {
+    detail: passengerActive && ACTIVE_RIDE_STATUSES.includes(passengerActive.status)
+      ? { id: passengerActive.id, sharingUntil: passengerActive.sharingUntil } : null
+  }));
+  if (!passengerActive) {
+    passengerRide.dataset.tripKey = "";
+    if (passengerRide.childElementCount) passengerRide.replaceChildren();
+  }
   if(passengerActive){
     const statusText = {
       searching: !passengerActive.pickupCoords
@@ -829,8 +971,10 @@ function render() {
     const cancelButton = ["searching", "accepted", "arrived"].includes(passengerActive.status)
       ? '<button id="cancelPassengerRide" class="secondary-btn">Cancel ride</button>'
       : "";
-    // Re-render only when the trip changes, so the card does not flicker and a half-typed chat message survives the 5-second refresh.
-    const tripKey = [passengerActive.id, passengerActive.status, passengerActive.hasLiveOffer, passengerActive.driverName, passengerActive.requestedFemaleDriver, passengerActive.arrivedAt, passengerActive.startedAt, (passengerActive.chat || []).length].join("|");
+    // Never put the actual PIN into a DOM attribute or a cache key.
+    const tripKey = [passengerActive.id, passengerActive.status, passengerActive.hasLiveOffer, passengerActive.driverName, passengerActive.requestedFemaleDriver, passengerActive.arrivedAt, passengerActive.startedAt,
+      passengerActive.pinRequired, passengerActive.pinLocked, Boolean(passengerActive.pickupPin),
+      passengerActive.driverVehicle?.plate, passengerActive.quietRide, passengerActive.chatOnly].join("|");
     if (passengerRide.dataset.tripKey !== tripKey) {
       passengerRide.dataset.tripKey = tripKey;
       const step = { searching: 0, accepted: 1, arrived: 2, in_progress: 3 }[passengerActive.status] ?? 0;
@@ -849,12 +993,22 @@ function render() {
       passengerRide.dataset.status = passengerActive.status;
       passengerRide.innerHTML = `<div class="trip-head"><span class="trip-pulse" aria-hidden="true"></span><div><p class="eyebrow">Ride ${escapeHTML(passengerActive.id)} · ${escapeHTML(passengerActive.status.replace("_", " "))}</p><h3>${escapeHTML(statusText)}</h3></div></div>`
         + `<ol class="trip-steps" aria-label="Ride progress">${steps}</ol>`
-        + `<div class="trip-route"><p><span class="route-marker pickup" aria-hidden="true"></span><span><small>Pickup</small>${escapeHTML(passengerActive.pickup)}</span></p><p><span class="route-marker dest" aria-hidden="true"></span><span><small>Destination</small>${escapeHTML(passengerActive.destination)}</span></p></div>`
         + driverBlock
+        + passengerPickup(passengerActive)
         + (times ? `<p class="fine-print">${times}</p>` : "")
-        + (broadenButton || cancelButton ? `<div class="trip-actions">${broadenButton}${cancelButton}</div>` : "");
-      if(ACTIVE_RIDE_STATUSES.includes(passengerActive.status)) renderChatPanel(passengerActive,"passengerActiveRide");
+        + `<div class="trip-actions">${broadenButton}
+          ${passengerActive.status !== "searching" && $("shareTripDialog")
+            ? `<button id="shareTrip" class="secondary-btn">${passengerActive.sharingUntil ? "Manage sharing" : "Share trip"}</button>` : ""}
+          ${cancelButton}</div>`
+        + `<div class="trip-route"><p><span class="route-marker pickup" aria-hidden="true"></span><span><small>Pickup</small>${escapeHTML(passengerActive.pickup)}</span></p><p><span class="route-marker dest" aria-hidden="true"></span><span><small>Destination</small>${escapeHTML(passengerActive.destination)}</span></p></div>`;
+      if ($("resetPickup")) $("resetPickup").onclick = () => rideAction(passengerActive.id, "reset_pin");
     }
+    const pin = passengerRide.querySelector(".pickup-code");
+    if (pin && pin.textContent !== passengerActive.pickupPin) pin.textContent = passengerActive.pickupPin;
+    const sharing = $("shareTrip");
+    const label = passengerActive.sharingUntil ? "Manage sharing" : "Share trip";
+    if (sharing && sharing.textContent !== label) sharing.textContent = label;
+    if (ACTIVE_RIDE_STATUSES.includes(passengerActive.status)) renderChatPanel(passengerActive, "passengerActiveRide");
     if($("broadenDriverSearch")) $("broadenDriverSearch").onclick = () => {
       if (confirm("No female driver has accepted yet. Search all eligible drivers instead?")) {
         rideAction(passengerActive.id, "broaden_search");

@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const money = n => `NPR ${Math.round(Number(n) || 0).toLocaleString("en-IN")}`;
 const isAdminPage = () => /^\/admin(?:\.html)?\/?$/.test(location.pathname);
 const AUTH_SESSION_PATH = isAdminPage() ? "/api/admin/session" : "/api/auth/session";
-const FARE_BY_VEHICLE = { Bike: 110, "Auto / E-rickshaw": 140, Auto: 140, Car: 300 };
+const pricing = window.GoRidePricing;
 
 let session = null;
 let state = {
@@ -73,10 +73,16 @@ function showRideEventPopup(title, message, kind = "info") {
   setTimeout(() => notice.remove(), 12000);
 }
 
+let nextRefresh = 0;
+let lastApplied = 0;
 async function refresh() {
   if (!session) return;
+  const request = ++nextRefresh;
+  const snapshot = await api("/api/state");
+  if (request < lastApplied) return;
+  lastApplied = request;
   const previousRides = new Map((state.rides || []).map(ride => [ride.id, ride]));
-  state = await api("/api/state");
+  state = snapshot;
   if (state.serverTime) serverClockOffset = Date.parse(state.serverTime) - Date.now();
   if (state.user) setSession({ user: state.user });
   renderProfileButton();
@@ -140,7 +146,8 @@ window.GoRide = {
   clearSession: () => setSession(null),
   state: () => state,
   estimateFare: (...args) => estimateFare(...args),
-  distanceKm: (...args) => distanceKm(...args),
+  distanceKm: pricing.distanceKm,
+  setStop,
   statusLabel,
   escapeHTML,
   money
@@ -155,10 +162,6 @@ function escapeHTML(value) {
 
 function safeQrImage(value) {
   return typeof value === "string" && /^data:image\/(png|jpeg|webp);base64,/i.test(value) ? value : "";
-}
-
-function fareFor(type) {
-  return FARE_BY_VEHICLE[type] || 140;
 }
 
 function statusLabel(status) {
@@ -196,75 +199,127 @@ function switchView(view) {
 document.querySelectorAll(".role-tab").forEach(tab => tab.addEventListener("click", () => switchView(tab.dataset.view)));
 
 const vehicle = $("vehicleType");
-function distanceKm(from, to) {
-  const toRad = value => (value * Math.PI) / 180;
-  const dLat = toRad(to.lat - from.lat);
-  const dLng = toRad(to.lng - from.lng);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(from.lat)) * Math.cos(toRad(to.lat)) * Math.sin(dLng / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+const bookingButton = $("bookingForm").querySelector('[type="submit"]');
+let sendingRide = false;
+
+function currentTrip() {
+  return state.rides.find(ride => ride.passengerPhone === getSession()?.phone &&
+    PASSENGER_TRACKED_RIDE_STATUSES.includes(ride.status));
 }
-// One fare estimate for the whole booking UI: ride cards, place preview and the fare line.
-// Uses the road distance once the map has routed this exact pickup/destination pair.
+
+function setStop(kind, place, preview = true) {
+  const input = $(kind);
+  input.value = place.name;
+  // Notify GPS and suggestions of a deliberate edit, then attach the selected pin.
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  if (!pricing.isPin(place)) return;
+  const point = { lat: place.lat, lng: place.lng };
+  if (kind === "pickup") {
+    window.goridePickupCoordinates = point;
+    window.GoRideMap?.movePickupPin(point.lat, point.lng);
+  } else {
+    window.gorideDestinationCoordinates = point;
+    if ($("cityQuery")) $("cityQuery").value = place.name;
+    window.GoRideMap?.moveDestinationPin(point.lat, point.lng, place.name);
+  }
+  updateFare();
+  if (preview) window.dispatchEvent(new Event("goride:route-preview"));
+}
+
 function estimateFare(type, pickup = window.goridePickupCoordinates, destination = window.gorideDestinationCoordinates) {
-  if (!pickup || !destination) return fareFor(type);
-  const route = window.gorideRoute;
-  const km = route && route.from === pickup && route.to === destination ? route.km : distanceKm(pickup, destination);
-  const base = { Bike: 50, "Auto / E-rickshaw": 70, Auto: 70, Car: 120 }[type] || 70;
-  const perKm = { Bike: 12, "Auto / E-rickshaw": 16, Auto: 16, Car: 28 }[type] || 16;
-  return Math.max(base, Math.round(base + perKm * km));
+  return pricing.quote(type, pickup, destination)?.fare ?? null;
 }
+
 function updateFare() {
-  $("fare").textContent = money(estimateFare(vehicle.value));
+  const quote = pricing.quote(vehicle.value, window.goridePickupCoordinates, window.gorideDestinationCoordinates);
+  $("fare").textContent = quote ? money(quote.fare) : "—";
+  const detail = $("fareBasis");
+  if (detail) detail.textContent = quote
+    ? `${money(quote.base)} + ${money(quote.rate)}/km · ${quote.km.toFixed(2)} km straight line`
+    : "Select two different stops to see your fare.";
   window.dispatchEvent(new CustomEvent("goride:fare-updated"));
 }
+
+function syncBookingButton() {
+  const active = currentTrip();
+  bookingButton.disabled = sendingRide || Boolean(active);
+  if (!sendingRide) bookingButton.textContent = active ? "Ride already requested" : "Request ride";
+}
+
 vehicle.addEventListener("change", updateFare);
-$("destination").addEventListener("input", () => {
-  if ($("destination").value.trim()) setStatus("Destination entered. Submit to save the ride request to the database.");
-});
+for (const id of ["pickup", "destination"]) {
+  $(id).addEventListener("input", () => {
+    if (!sendingRide) setStatus("");
+  });
+}
 
 $("bookingForm").addEventListener("submit", async event => {
   event.preventDefault();
+  if (sendingRide || currentTrip()) return;
   const pickup = $("pickup").value.trim();
   const destination = $("destination").value.trim();
-  const submitButton = $("bookingForm").querySelector('[type="submit"]');
-  const originalButtonText = submitButton.innerHTML;
-  if (!pickup || !destination) {
-    setStatus("Enter both pickup and destination.", false, false, true);
+  const pickupCoords = window.goridePickupCoordinates;
+  const destinationCoords = window.gorideDestinationCoordinates;
+  const expectedFare = estimateFare(vehicle.value, pickupCoords, destinationCoords);
+  if (!pickup || !destination || expectedFare === null) {
+    const missing = !pricing.isPin(pickupCoords) ? "pickup" : "destination";
+    const message = pricing.isPin(pickupCoords) && pricing.isPin(destinationCoords)
+      ? "Choose different pickup and destination pins."
+      : `Select your ${missing} from suggestions or choose it on the map.`;
+    if ($("routeSummary")) $("routeSummary").textContent = message;
+    setStatus(message, false, false, true);
+    $(missing).focus();
     return;
   }
-  if (submitButton.disabled) return;
-  submitButton.disabled = true;
-  submitButton.classList.add("is-searching");
-  submitButton.setAttribute("aria-busy", "true");
-  submitButton.innerHTML = '<span class="button-spinner" aria-hidden="true"></span> Finding nearby drivers…';
-  setStatus("Sending your request to approved drivers. Please keep this page open…", false, true);
+  if ($("fare").textContent !== money(expectedFare)) {
+    updateFare();
+    setStatus("Your fare changed. Review it before you request a ride.", false, false, true);
+    return;
+  }
+  sendingRide = true;
+  $("bookingForm").inert = true;
+  syncBookingButton();
+  bookingButton.classList.add("is-searching");
+  bookingButton.setAttribute("aria-busy", "true");
+  bookingButton.innerHTML = '<span class="button-spinner" aria-hidden="true"></span> Sending request…';
+  setStatus("Sending your ride request…", false, true);
+  let ride;
   try {
-    const ride = await api("/api/rides", {
+    ride = await api("/api/rides", {
       method: "POST",
       body: { pickup, destination, vehicle: vehicle.value, payment: $("paymentMethod").value,
         requestedFemaleDriver: Boolean($("preferFemaleDriver")?.checked),
-        pickupCoords: window.goridePickupCoordinates || null,
-        destinationCoords: window.gorideDestinationCoordinates || null }
+        pickupNote: $("pickupNote")?.value.trim(), pickupCoords, destinationCoords, expectedFare }
     });
-    await refresh();
-    const confirmation = `Your ride request is booked. Your ride number is ${ride.id}. We are waiting for an approved driver to accept.`;
-    setStatus(confirmation, true);
-    submitButton.classList.remove("is-searching");
-    submitButton.innerHTML = 'Request sent <span aria-hidden="true">✓</span>';
-    window.dispatchEvent(new CustomEvent("goride:voice-response", { detail: confirmation }));
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-      const spoken = new SpeechSynthesisUtterance(confirmation);
-      spoken.rate = 1;
-      window.speechSynthesis.speak(spoken);
-    }
+    // A poll started before the POST must not erase our newly saved ride.
+    lastApplied = ++nextRefresh;
+    if (!state.rides.some(item => item.id === ride.id)) state.rides.unshift(ride);
   } catch (err) {
-    setStatus(err.message, false, false, true);
-    submitButton.classList.remove("is-searching");
-    submitButton.innerHTML = originalButtonText;
+    // The request may have committed even if its response never reached us.
+    await refresh().catch(() => {});
+    if (currentTrip()) window.GoRideSheet?.setState("idle");
+    else setStatus(err.message, false, false, true);
+    return;
   } finally {
-    submitButton.disabled = false;
-    submitButton.removeAttribute("aria-busy");
+    sendingRide = false;
+    $("bookingForm").inert = false;
+    bookingButton.classList.remove("is-searching");
+    bookingButton.removeAttribute("aria-busy");
+    syncBookingButton();
+  }
+
+  if ($("pickupNote")) {
+    $("pickupNote").value = "";
+    $("pickupNote").closest("details").open = false;
+  }
+  render();
+  const confirmation = `Request ${ride.id} sent for ${money(ride.fare)}. Waiting for a driver to accept.`;
+  setStatus(confirmation, true);
+  refresh().catch(() => {}); // The live card is already usable if the next poll fails.
+  window.dispatchEvent(new CustomEvent("goride:voice-response", { detail: confirmation }));
+  if (window.speechSynthesis) {
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(new SpeechSynthesisUtterance(confirmation));
   }
 });
 
@@ -574,6 +629,55 @@ function tickOfferTimers() {
 }
 setInterval(tickOfferTimers, 250);
 
+function loadPreviousTrip(ride, reverse) {
+  if (currentTrip() || sendingRide || ride?.status !== "completed" ||
+      ride.passengerPhone !== getSession()?.phone) return;
+  const stops = ["pickup", "destination"].map(key => {
+    const name = ride[key] === "My current location" ? "Previous pickup pin" : ride[key];
+    return { name, ...ride[key + "Coords"] };
+  });
+  if (reverse) stops.reverse();
+  window.GoRideSheet?.openBooking();
+  if ($("pickupNote")) $("pickupNote").value = "";
+  setStop("pickup", stops[0], false);
+  setStop("destination", stops[1], false);
+  const type = ride.vehicle === "Auto / E-rickshaw" ? "Auto" : ride.vehicle;
+  if ([...vehicle.options].some(option => option.value === type)) vehicle.value = type;
+  vehicle.dispatchEvent(new Event("change"));
+  window.dispatchEvent(new Event("goride:route-preview"));
+  $("rideSheet")?.querySelector(".sheet-body")?.scrollTo(0, 0);
+  $("passengerView").scrollIntoView({ block: "start", behavior: "instant" });
+  $(pricing.isPin(stops[0]) && !pricing.isPin(stops[1]) ? "destination" : "pickup").focus({ preventScroll: true });
+}
+
+function renderRideHistory(history, current) {
+  const own = state.rides.filter(ride => ride.passengerPhone === current.phone);
+  const hasTrip = Boolean(currentTrip());
+  // Preserve focus and horizontal scroll through live refreshes.
+  const key = JSON.stringify([hasTrip, own.map(ride => [ride.id, ride.status, ride.fare])]);
+  if (history.dataset.renderKey === key) return;
+  history.dataset.renderKey = key;
+  history.innerHTML =
+    '<div class="panel-heading"><h2>Your ride history</h2><button id="refreshRecords" class="secondary-btn">Refresh</button></div>' +
+    (own.length
+      ? '<div class="table-scroll"><table><thead><tr><th>Route</th><th>Vehicle</th><th>Fare</th><th>Status</th></tr></thead><tbody>' +
+        own.map(ride => {
+          const actions = !hasTrip && ride.status === "completed" && $("rideSheet")
+            ? `<div class="repeat-actions"><button type="button" data-repeat="forward">Ride again</button><button type="button" data-repeat="reverse">Return trip</button></div>`
+            : "";
+          const pickup = ride.pickup === "My current location" ? "Previous pickup pin" : ride.pickup;
+          return `<tr data-trip-id="${escapeHTML(ride.id)}"><td>${escapeHTML(pickup)} → ${escapeHTML(ride.destination)}${actions}</td><td>${escapeHTML(ride.vehicle)}</td><td>${money(ride.fare)}</td><td>${escapeHTML(ride.status.replace("_", " "))}</td></tr>`;
+        }).join("") + "</tbody></table></div>"
+      : '<p class="fine-print">No rides booked yet.</p>');
+  $("refreshRecords").onclick = () => refresh();
+  history.querySelectorAll("[data-repeat]").forEach(button => {
+    button.onclick = () => {
+      const id = button.closest("[data-trip-id]").dataset.tripId;
+      loadPreviousTrip(state.rides.find(ride => ride.id === id), button.dataset.repeat === "reverse");
+    };
+  });
+}
+
 function driverPickupLabel(value) {
   return String(value || "").trim().toLowerCase() === "my current location"
     ? "Passenger's current location (GPS)"
@@ -633,15 +737,16 @@ function render() {
   $("requestCard").classList.toggle("hidden", available.length === 0);
   if (available.length) {
     const ride = available[0];
+    const { commission, earning } = pricing.splitFare(ride.fare);
     $("requestCard").innerHTML = `<div class="request-top"><strong>Ride request · ${escapeHTML(
       ride.id
     )}</strong><span class="new-tag">NEW</span></div><p><b>Pickup</b><span>${escapeHTML(
       driverPickupLabel(ride.pickup)
     )}</span></p><p><b>Drop-off</b><span>${escapeHTML(ride.destination)}</span></p><p><b>Ride</b><span>${escapeHTML(
       ride.vehicle
-    )}</span></p><div class="request-fare"><span>Estimated fare</span><strong>${money(
-      ride.fare
-    )}</strong></div>${ride.offerExpiresAt ? `<div class="offer-timer" data-ride="${escapeHTML(ride.id)}" data-expires="${escapeHTML(ride.offerExpiresAt)}" role="timer" aria-live="off"><span class="offer-timer-track"><span class="offer-timer-bar"></span></span><small>Respond soon</small></div>` : ""}<div class="button-row"><button class="secondary-btn" id="rejectRide">Decline</button><button class="primary-btn" id="acceptRide">Accept ride</button></div>`;
+    )}</span></p><div class="request-fare"><span>Ride fare</span><strong>${money(ride.fare)}</strong></div>
+    <p class="fine-print">You earn <strong>${money(earning)}</strong> after the ${money(commission)} GoRide fee, before expenses.</p>
+    ${ride.offerExpiresAt ? `<div class="offer-timer" data-ride="${escapeHTML(ride.id)}" data-expires="${escapeHTML(ride.offerExpiresAt)}" role="timer" aria-live="off"><span class="offer-timer-track"><span class="offer-timer-bar"></span></span><small>Respond soon</small></div>` : ""}<div class="button-row"><button class="secondary-btn" id="rejectRide">Decline</button><button class="primary-btn" id="acceptRide">Accept ride</button></div>`;
     tickOfferTimers();
     $("rejectRide").onclick = () => rideAction(ride.id, "decline");
     $("acceptRide").onclick = () => rideAction(ride.id, "accept");
@@ -698,29 +803,22 @@ function render() {
     history.style.marginTop = "18px";
     $("passengerView").appendChild(history);
   }
-  history.innerHTML =
-    `<div class="panel-heading"><div><p class="eyebrow">DATABASE RECORDS</p><h2>Your ride history</h2></div><button id="refreshRecords" class="secondary-btn">Refresh</button></div>` +
-    (state.rides.length
-      ? `<div class="table-scroll"><table><thead><tr><th>Route</th><th>Vehicle</th><th>Fare</th><th>Status</th></tr></thead><tbody>${state.rides
-          .map(
-            ride =>
-              `<tr><td>${escapeHTML(ride.pickup)} → ${escapeHTML(ride.destination)}</td><td>${escapeHTML(
-                ride.vehicle
-              )}</td><td>${money(ride.fare)}</td><td>${escapeHTML(ride.status)}</td></tr>`
-          )
-          .join("")}</tbody></table></div>`
-      : `<p class="fine-print">No rides booked yet.</p>`);
-  document.getElementById("refreshRecords").onclick = () => refresh();
-  const passengerActive=state.rides.find(r=>PASSENGER_TRACKED_RIDE_STATUSES.includes(r.status)&&r.passengerPhone===current.phone);
+  renderRideHistory(history, current);
+  const passengerActive = currentTrip();
+  syncBookingButton();
   let passengerRide=document.getElementById("passengerActiveRide");
   if(!passengerRide){passengerRide=document.createElement("section");passengerRide.id="passengerActiveRide";passengerRide.className="panel";history.after(passengerRide);}
   passengerRide.hidden=!passengerActive;
   if(!passengerActive) passengerRide.dataset.tripKey="";
   if(passengerActive){
     const statusText = {
-      searching: passengerActive.requestedFemaleDriver
-        ? "Looking for an available female driver first. Each driver gets a short chance to accept."
-        : "Offering your ride to the nearest drivers. The first to accept is your driver.",
+      searching: !passengerActive.pickupCoords
+        ? "Pickup pin missing. Cancel this request and choose a pickup on the map."
+        : passengerActive.hasLiveOffer
+          ? "Your request is with nearby drivers. Waiting for someone to accept."
+          : passengerActive.requestedFemaleDriver
+            ? "Looking for a female driver. You can widen your search at any time."
+            : "Searching for an available driver. No one has accepted yet.",
       accepted: "A driver accepted your request and is travelling to the pickup.",
       arrived: "Your driver has arrived at the pickup location.",
       in_progress: "Your trip has started. Travel safely."
@@ -732,7 +830,7 @@ function render() {
       ? '<button id="cancelPassengerRide" class="secondary-btn">Cancel ride</button>'
       : "";
     // Re-render only when the trip changes, so the card does not flicker and a half-typed chat message survives the 5-second refresh.
-    const tripKey = [passengerActive.id, passengerActive.status, passengerActive.driverName, passengerActive.requestedFemaleDriver, passengerActive.arrivedAt, passengerActive.startedAt, (passengerActive.chat || []).length].join("|");
+    const tripKey = [passengerActive.id, passengerActive.status, passengerActive.hasLiveOffer, passengerActive.driverName, passengerActive.requestedFemaleDriver, passengerActive.arrivedAt, passengerActive.startedAt, (passengerActive.chat || []).length].join("|");
     if (passengerRide.dataset.tripKey !== tripKey) {
       passengerRide.dataset.tripKey = tripKey;
       const step = { searching: 0, accepted: 1, arrived: 2, in_progress: 3 }[passengerActive.status] ?? 0;
@@ -743,7 +841,7 @@ function render() {
       const initials = String(driverName).trim().split(/\s+/).slice(0, 2).map(part => part[0] || "").join("").toUpperCase() || "G";
       const driverBlock = passengerActive.status !== "searching"
         ? `<div class="trip-driver"><span class="trip-avatar" aria-hidden="true">${escapeHTML(initials)}</span><div><strong>${escapeHTML(driverName)}</strong><small>${escapeHTML(passengerActive.vehicle)} · ${money(passengerActive.fare)}</small></div></div>`
-        : `<p class="trip-fare">${escapeHTML(passengerActive.vehicle)} · ${money(passengerActive.fare)} estimate</p>`;
+        : `<p class="trip-fare">${escapeHTML(passengerActive.vehicle)} · ${money(passengerActive.fare)}</p>`;
       const times = [
         passengerActive.arrivedAt ? "Driver arrived " + escapeHTML(new Date(passengerActive.arrivedAt).toLocaleTimeString()) : "",
         passengerActive.startedAt ? "Trip started " + escapeHTML(new Date(passengerActive.startedAt).toLocaleTimeString()) : ""

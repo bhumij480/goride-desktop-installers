@@ -287,6 +287,7 @@ body:has(#mapLayerPanel:not([hidden])) :is(.mode-switch, .mode-popover) { visibi
 .mode-popover-actions button { min-height: 40px; padding: 0 var(--gr-space-3); font-size: var(--gr-text-sm); }
 @media (max-width: 899px) {
   /* Under the avatar and map-type button, clear of the bottom sheet. */
+  body:has(#passengerView.active .ride-sheet:not([hidden])) :is(.mode-switch, .mode-popover) { visibility: hidden; }
   .mode-switch { top: calc(max(12px, env(safe-area-inset-top)) + 168px); right: max(12px, env(safe-area-inset-right)); transform: none; }
   .mode-popover { top: calc(max(12px, env(safe-area-inset-top)) + 168px); right: calc(max(12px, env(safe-area-inset-right)) + 64px); transform: none; }
   body.rider-app:not(:has(#passengerView.active)) .mode-switch { top: auto; bottom: 88px; }
@@ -372,6 +373,10 @@ body:has(#mapLayerPanel:not([hidden])) :is(.mode-switch, .mode-popover) { visibi
 .route-card .assistive-suggestions { margin: 0; padding: 0 var(--gr-space-3) var(--gr-space-3) 40px; }
 #gorideGpsStatus { margin: var(--gr-space-2) 2px 0; color: var(--gr-muted); font-size: var(--gr-text-xs); line-height: 1.45; }
 #gorideGpsStatus:empty { display: none; }
+.pickup-note { margin: 0 0 var(--gr-space-3); color: var(--gr-ink-2); font-size: var(--gr-text-sm); }
+.pickup-note summary { padding: var(--gr-space-2) 0; cursor: pointer; font-weight: 650; }
+.pickup-note summary span, .pickup-note label { color: var(--gr-muted); font-weight: 400; }
+.pickup-note input { width: 100%; margin-top: var(--gr-space-2); font-size: 16px; }
 
 /* ride type cards */
 .ride-options { display: grid; gap: var(--gr-space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
@@ -427,8 +432,9 @@ input.switch:checked::after { transform: translateX(18px); }
 .estimate > span { display: none; }
 .estimate small { display: block; color: var(--gr-muted); font-size: var(--gr-text-xs); font-weight: 600; letter-spacing: 0; text-transform: none; white-space: nowrap; }
 .estimate strong { display: block; color: var(--gr-ink); font-size: 24px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.booking-footer #fareBasis { grid-column: 1 / -1; color: var(--gr-muted); font-size: var(--gr-text-xs); font-variant-numeric: tabular-nums; }
 .booking-footer #etaEstimate { grid-column: 1 / -1; grid-row: 2; margin: 2px 0 0; overflow: hidden; color: var(--gr-muted); font-size: var(--gr-text-xs); font-weight: 600; white-space: nowrap; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
-#routeSummary { margin: var(--gr-space-2) 2px 0; color: var(--gr-muted); font-size: var(--gr-text-xs); font-variant-numeric: tabular-nums; }
+#routeSummary { margin: var(--gr-space-2) 2px var(--gr-space-3); color: var(--gr-muted); font-size: var(--gr-text-xs); font-variant-numeric: tabular-nums; }
 .ride-sheet .booking-panel button[type="submit"] { grid-column: 2; grid-row: 1; width: 100%; min-height: 54px; margin: 0; border-radius: var(--gr-radius-lg); font-size: var(--gr-text-md); font-weight: 700; }
 .ride-sheet #rideStatus:not(.success):not(.searching):not(.error) { display: none; }
 .booking-note { margin-top: var(--gr-space-3); }
@@ -538,6 +544,14 @@ body.rider-app #passengerView > #rideRatingBox {
   body.rider-app #passengerView > #rideHistory,
   body.rider-app #passengerView > #rideRatingBox { margin-left: var(--gr-space-4) !important; margin-right: var(--gr-space-4) !important; }
 }
+#rideHistory .repeat-actions { display: flex; gap: var(--gr-space-2); margin-top: var(--gr-space-2); }
+#rideHistory .repeat-actions button {
+  min-height: var(--gr-tap); padding: 0 var(--gr-space-3);
+  color: var(--gr-ink); background: var(--gr-surface-2);
+  border: 1px solid var(--gr-line); border-radius: var(--gr-radius);
+  font-size: var(--gr-text-sm); font-weight: 650; white-space: nowrap;
+}
+#rideHistory .repeat-actions button:hover { border-color: var(--gr-ink); }
 #rideRatingBox > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--gr-space-2); padding: var(--gr-space-3) 0; border-top: 1px solid var(--gr-line); }
 #rideRatingBox > div > div { display: flex; gap: 6px; flex-wrap: wrap; }
 #rideRatingBox .secondary-btn { min-width: var(--gr-tap); padding: 0 var(--gr-space-3); }

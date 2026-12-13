@@ -48,25 +48,10 @@
   /* ------------------------------------------------ pickup / destination */
   const sheet = () => window.GoRideSheet;
   function setPickup(name, lat, lng) {
-    const pickup = $('pickup');
-    if (!pickup) return;
-    pickup.value = name;
-    // Marks the pickup as chosen by hand so GPS does not overwrite it, then attach the coordinates.
-    pickup.dispatchEvent(new Event('input', { bubbles: true }));
-    window.goridePickupCoordinates = { lat, lng };
-    window.GoRideMap?.movePickupPin(lat, lng);
-    if (typeof updateFare === 'function') updateFare();
-    window.dispatchEvent(new Event('goride:route-preview'));
+    window.GoRide.setStop('pickup', { name, lat, lng });
   }
   function setDestination(name, lat, lng) {
-    const destination = $('destination');
-    if (!destination) return;
-    destination.value = name;
-    destination.dispatchEvent(new Event('input', { bubbles: true }));
-    window.gorideDestinationCoordinates = { lat, lng };
-    window.GoRideMap?.moveDestinationPin(lat, lng, name);
-    if (typeof updateFare === 'function') updateFare();
-    window.dispatchEvent(new Event('goride:route-preview'));
+    window.GoRide.setStop('destination', { name, lat, lng });
   }
 
   /* ------------------------------------------------------- place card */
@@ -213,10 +198,11 @@
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
     if (kind === 'pickup') {
       setPickup('Pinned location', lat, lng);
+      const pin = window.goridePickupCoordinates;
       const details = await reverseGeocode(lat, lng);
       const pickup = $('pickup');
       // Refine the label only if the rider has not typed something else meanwhile.
-      if (pickup && pickup.value === 'Pinned location') pickup.value = details.name;
+      if (pickup && pin === window.goridePickupCoordinates) pickup.value = details.name;
       return;
     }
     const place = window.gorideSelectedPlace?.();
@@ -225,8 +211,10 @@
       refreshSelected(place, { lat, lng, name: 'Dropped pin', area: 'Finding the address…', dropped: true });
       refreshSelected(place, await reverseGeocode(lat, lng));
     } else {
+      setDestination('Pinned location', lat, lng);
+      const pin = window.gorideDestinationCoordinates;
       const details = await reverseGeocode(lat, lng);
-      setDestination(details.name, lat, lng);
+      if (pin === window.gorideDestinationCoordinates) $('destination').value = details.name;
     }
   });
 

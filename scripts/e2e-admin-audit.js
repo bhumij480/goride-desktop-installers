@@ -310,13 +310,21 @@ async function main() {
     const challenge = await client.query("select status from account_link_requests where id = $1", [otp.json.challengeId]);
     assert.equal(challenge.rows[0]?.status, "pending");
     console.log("Mock SMS challenge response contains no OTP.");
+    let passengerCookie;
+    let driverCookie;
+    let driverPhone;
     for (const [accountType, phone] of [["passenger", "9841212348"], ["driver", "9841212349"]]) {
       const cookie = await mintSessionCookie(crypto.randomUUID());
+      if (accountType === "passenger") passengerCookie = cookie;
       const profile = await post(port, "/api/auth/profile", cookie, { name: "Test user", accountType, phone });
       assert.equal(profile.status, 200, profile.text);
       const state = await request(peer, "/api/state", { cookie });
       assert.equal(state.status, 200, state.text);
       assert.equal(state.json.user.role, accountType);
+      if (accountType === "driver") {
+        driverCookie = cookie;
+        driverPhone = state.json.user.phone;
+      }
       assert.equal(await session(port, cookie), null);
       assert.equal((await request(peer, "/api/admin/overview", { cookie })).status, 401);
       assert.equal((await request(peer, "/api/applications/" + applicationId, {
@@ -324,6 +332,67 @@ async function main() {
       })).status, 401);
     }
     console.log("Passenger and driver state remain available while staff routes stay private.");
+
+    const trip = {
+      pickup: "Traffic Chowk", pickupCoords: { lat: 26.4547, lng: 87.2748 },
+      destination: "Biratnagar Airport", destinationCoords: { lat: 26.48139, lng: 87.26389 },
+      vehicle: "Bike", payment: "Cash", expectedFare: 88, fare: 1
+    };
+    const book = (server, changes = {}) => post(server, "/api/rides", passengerCookie, { ...trip, ...changes });
+    for (const invalid of [{ pickupCoords: null }, { destinationCoords: { lat: null, lng: 0 } },
+      { destinationCoords: trip.pickupCoords }, { vehicle: "constructor" }]) {
+      assert.equal((await book(port, invalid)).status, 400);
+    }
+    assert.equal((await book(port, { expectedFare: 1 })).status, 409);
+    const attempts = await Promise.all([book(port), book(peer)]);
+    assert.deepEqual(attempts.map(r => r.status).sort(), [200, 409]);
+    const saved = attempts.find(r => r.status === 200).json;
+    assert.equal(saved.fare, 88);
+    const live = await request(peer, "/api/state", { cookie: passengerCookie });
+    assert.equal(live.json.rides.length, 1);
+    assert.equal(live.json.rides[0].id, saved.id);
+    assert.equal(live.json.rides[0].hasLiveOffer, false);
+    const cancel = await request(port, "/api/rides/" + saved.id, {
+      method: "PATCH", cookie: passengerCookie, body: { action: "cancel" }
+    });
+    assert.equal(cancel.status, 200, cancel.text);
+    await client.query(
+      `insert into driver_applications (id, phone, name, vehicle, subscription_plan, status)
+       values ($1, $2, 'Trip driver', 'Car', 'demo_free', 'approved')`,
+      ["E2E-TRIP-" + Date.now(), driverPhone]
+    );
+    assert.equal((await post(port, "/api/driver/availability", driverCookie, { online: true })).status, 200);
+    assert.equal((await post(port, "/api/locations", driverCookie, trip.pickupCoords)).status, 200);
+    const next = await book(peer, { vehicle: "Car", expectedFare: 208, pickupNote: "Meet by the west gate" });
+    assert.equal(next.status, 200, next.text);
+    assert.equal(next.json.fare, 208);
+    const offered = await request(port, "/api/state", { cookie: driverCookie });
+    const offer = offered.json.rides.find(r => r.id === next.json.id);
+    assert.ok(offer?.offerExpiresAt, "nearby approved driver should get a live offer");
+    assert.deepEqual(offer.chat, []);
+    assert.equal(offer.passengerPhone, "");
+    const waiting = await request(peer, "/api/state", { cookie: passengerCookie });
+    assert.equal(waiting.json.rides.find(r => r.id === next.json.id).hasLiveOffer, true);
+    const advance = (action, cookie = driverCookie, extra = {}) =>
+      request(port, "/api/rides/" + next.json.id, { method: "PATCH", cookie, body: { action, ...extra } });
+    const acceptedRide = await advance("accept");
+    assert.equal(acceptedRide.status, 200, acceptedRide.text);
+    assert.equal(acceptedRide.json.chat[0].text, "Meet by the west gate");
+    const reply = await advance("chat", passengerCookie, { message: "Blue bag" });
+    assert.equal(reply.status, 200, reply.text);
+    const assigned = await request(peer, "/api/state", { cookie: driverCookie });
+    const chat = assigned.json.rides.find(r => r.id === next.json.id).chat;
+    assert.equal(chat[1].text, "Blue bag");
+    assert.ok(chat.every(entry => !("senderPhone" in entry)));
+    assert.equal((await advance("arrive")).status, 200);
+    assert.equal((await advance("start")).status, 200);
+    assert.equal((await book(peer)).status, 409);
+    const completed = await advance("complete");
+    assert.equal(completed.status, 200, completed.text);
+    assert.equal(completed.json.driverEarning, 187);
+    assert.equal(completed.json.commission, 21);
+    console.log("Dispatch, private pickup notes, chat, ride lifecycle and driver earnings passed.");
+    console.log("Fare validation, concurrent booking and rebooking passed across two servers.");
     // Start an independent rate-limit window for the recovery scenario.
     await client.query("delete from auth_rate_limits where key_hash = $1",
       [crypto.createHash("sha256").update("auth:127.0.0.1").digest("hex")]);

@@ -91,15 +91,21 @@
       <p id="gorideRouteStatus" class="fine-print" aria-live="polite">Your driver's road route will appear while they travel to your pickup.</p>`;
   }
 
+  function clearStop(kind) {
+    if (kind === 'pickup') window.goridePickupCoordinates = null;
+    else window.gorideDestinationCoordinates = null;
+    window.gorideRoute = null;
+    window.GoRideMap?.clearStop(kind);
+    const summary = $('routeSummary');
+    if (summary) summary.textContent = 'Select a suggested stop or use the map pin for each address.';
+    updateFare();
+  }
   $('pickup')?.addEventListener('input', () => {
     pickupManuallyEdited = true;
-    window.goridePickupCoordinates = null;
-    updateFare();
+    if ($('gorideGpsStatus')) $('gorideGpsStatus').textContent = '';
+    clearStop('pickup');
   });
-  $('destination')?.addEventListener('input', () => {
-    window.gorideDestinationCoordinates = null;
-    updateFare();
-  });
+  $('destination')?.addEventListener('input', () => clearStop('destination'));
 
   // Add a separate live map to the driver dashboard.
   const requestPanel = document.querySelector('#driverView .request-panel');
@@ -144,7 +150,6 @@
       setTimeout(() => map.invalidateSize(), 250);
     });
 
-    if ($('gorideLocate')) $('gorideLocate').addEventListener('click', () => locateMe(true));
     renderAllMaps();
   }
 
@@ -287,7 +292,7 @@
     if (!currentUser()) return;
     if (fromButton) pickupManuallyEdited = false;
     if (!navigator.geolocation) {
-      setGpsStatus('GPS is not supported by this browser. Enter your pickup manually.');
+      setGpsStatus('GPS is unavailable. Choose a suggested pickup or use the map.');
       return;
     }
     if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') { setGpsStatus('GPS requires HTTPS or localhost.'); return; }
@@ -300,11 +305,11 @@
       if (watchId === null) watchId = navigator.geolocation.watchPosition(nextPos => updateMyPosition(nextPos, false), err => setGpsStatus(gpsError(err)), { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
     }, err => {
       locationRequestPending = false;
-      setGpsStatus(gpsError(err) + ' Enter your pickup manually if needed.');
+      if (!pickupManuallyEdited) setGpsStatus(gpsError(err) + ' Choose a suggested pickup or use the map.');
       if (currentUser()?.role === 'passenger' && !pickupManuallyEdited) {
         const pickup = $('pickup');
         if (pickup) pickup.value = '';
-        window.goridePickupCoordinates = null;
+        clearStop('pickup');
       }
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
   }
@@ -329,11 +334,16 @@
     setGpsStatus('Device GPS fix received · estimated accuracy ' + Math.round(accuracy) + ' m. The blue dot is your reported position.');
     const booking = user.role === 'passenger' || document.getElementById('passengerView')?.classList.contains('active');
     if (booking) {
-      // A pickup typed by hand wins over GPS, so its coordinates are not attached.
-      if (!pickupManuallyEdited) {
+      // Only a fresh location request can move the pickup. Watch updates move
+      // the blue dot without changing the price the rider is reviewing.
+      if (!pickupManuallyEdited && (resolveAddress || !window.goridePickupCoordinates)) {
+        clearStop('pickup');
         window.goridePickupCoordinates = { lat, lng };
         const pickup = $('pickup');
         if (pickup) pickup.value = 'My current location';
+        window.GoRideMap?.movePickupPin(lat, lng);
+        updateFare();
+        if (window.gorideDestinationCoordinates) window.dispatchEvent(new Event('goride:route-preview'));
       }
       if (resolveAddress) reverseGeocode(lat, lng);
     }
@@ -357,7 +367,7 @@
   function setGpsStatus(message) {
     const passengerStatus = $('gorideGpsStatus');
     const driverStatus = $('gorideDriverGpsStatus');
-    if (passengerStatus) passengerStatus.textContent = message;
+    if (passengerStatus && !pickupManuallyEdited) passengerStatus.textContent = message;
     if (driverStatus) driverStatus.textContent = message;
   }
 
@@ -394,5 +404,6 @@
     refreshLocations();
   }, 10000);
 
+  $("gorideLocate")?.addEventListener("click", () => locateMe(true));
   initMaps();
 })();

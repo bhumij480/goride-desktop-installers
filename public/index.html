@@ -191,13 +191,18 @@
                     </div>
                   </div>
                   <p id="gorideGpsStatus" role="status" aria-live="polite"></p>
-                  <p id="routeSummary" class="fine-print">Your pickup defaults to your current GPS location.</p>
+                  <p id="routeSummary" class="fine-print">Select a suggested stop or use the map pin for each address.</p>
+                  <details class="pickup-note">
+                    <summary>Pickup instructions <span>(optional)</span></summary>
+                    <label for="pickupNote">Shared in ride chat once a driver accepts</label>
+                    <input id="pickupNote" maxlength="120" autocomplete="off" placeholder="Meet by the main gate, next to the pharmacy">
+                  </details>
 
                   <fieldset class="ride-options">
                     <legend class="section-label">Choose a ride</legend>
-                    <label class="ride-option"><input type="radio" name="rideOption" value="Bike" checked><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-bike"/></svg></span><span class="ride-info"><strong>Bike</strong><small>1 rider · quickest</small></span><span class="ride-price" data-fare-for="Bike">NPR 110</span></label>
-                    <label class="ride-option"><input type="radio" name="rideOption" value="Auto"><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-auto"/></svg></span><span class="ride-info"><strong>Auto</strong><small>Up to 3 · e-rickshaw</small></span><span class="ride-price" data-fare-for="Auto">NPR 140</span></label>
-                    <label class="ride-option"><input type="radio" name="rideOption" value="Car"><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-car"/></svg></span><span class="ride-info"><strong>Car</strong><small>Up to 4 · comfort</small></span><span class="ride-price" data-fare-for="Car">NPR 300</span></label>
+                    <label class="ride-option"><input type="radio" name="rideOption" value="Bike" checked><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-bike"/></svg></span><span class="ride-info"><strong>Bike</strong><small>1 rider · quickest</small></span><span class="ride-price" data-fare-for="Bike">—</span></label>
+                    <label class="ride-option"><input type="radio" name="rideOption" value="Auto"><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-auto"/></svg></span><span class="ride-info"><strong>Auto</strong><small>Up to 3 · e-rickshaw</small></span><span class="ride-price" data-fare-for="Auto">—</span></label>
+                    <label class="ride-option"><input type="radio" name="rideOption" value="Car"><span class="ride-icon"><svg class="icon" aria-hidden="true"><use href="#i-car"/></svg></span><span class="ride-info"><strong>Car</strong><small>Up to 4 · comfort</small></span><span class="ride-price" data-fare-for="Car">—</span></label>
                     <select id="vehicleType" class="sr-only" tabindex="-1" aria-hidden="true"><option value="Bike">Bike</option><option value="Auto">Auto / E-rickshaw</option><option value="Car">Car</option></select>
                   </fieldset>
 
@@ -212,8 +217,9 @@
                   </div>
 
                   <div class="booking-footer">
-                    <div class="estimate"><div><small id="tripMeta">Bike · Cash</small><strong id="fare">NPR 110</strong></div><span>Estimate</span></div>
-                    <button class="primary-btn" type="submit">Confirm ride</button>
+                    <div class="estimate"><div><small id="tripMeta">Bike · Cash</small><strong id="fare">—</strong></div><span>Ride fare</span></div>
+                    <button class="primary-btn" type="submit">Request ride</button>
+                    <small id="fareBasis" aria-live="polite"></small>
                   </div>
                 </form>
                 <div id="rideStatus" class="status-box" aria-live="polite">Enter a destination to preview a ride request.</div>
@@ -362,6 +368,7 @@
   })();
   </script>
   <script src="/city-search.js"></script>
+  <script src="/ride-pricing.js"></script>
   <script src="app.js"></script>
   <script src="local-features.js"></script>
   <script src="assistive-features.js"></script>
@@ -372,7 +379,7 @@
   (function(){
     var el=document.getElementById('map-bg');
     if(!el||!window.maplibregl)return;
-    var map, destMarker=null, routeReady=false, centeredOnGps=false, lastRoute=null;
+    var map, destMarker=null, routeReady=false, centeredOnGps=false, lastRoute=null, reviewingStops=false;
     var biratnagar=[87.27178,26.452474];
     var biratnagarBounds=[[87.225,26.405],[87.33,26.505]];
     // Road map (default), satellite and terrain all live in one style: public/map-style.json.
@@ -470,7 +477,7 @@
       var place=document.getElementById('cityPlace');
       var open=sheet&&(!sheet.hidden||(place&&!place.hidden));
       var sheetH=open?(sheet.offsetHeight||240):0;
-      var pad=desktop?{top:96,bottom:64,left:sheetH?448:64,right:96}:{top:128,bottom:sheetH+32,left:40,right:72};
+      var pad=desktop?{top:128,bottom:64,left:sheetH?448:64,right:96}:{top:164,bottom:sheetH+52,left:40,right:72};
       if(pad.top+pad.bottom>h-80)pad.bottom=Math.max(32,h-80-pad.top);
       if(pad.left+pad.right>w-80)pad.left=40;
       return pad;
@@ -480,6 +487,15 @@
     window.GoRideMap={
       map:map,
       padding:viewPadding,
+      clearStop:function(kind){
+        setRoute([]);
+        if(reviewingStops){
+          reviewingStops=false;
+          map.setMaxBounds(biratnagarBounds).setMinZoom(12.5);
+        }
+        if(kind==='pickup'&&pickupMarker)pickupMarker.remove();
+        if(kind==='destination'&&destMarker)destMarker.remove();
+      },
       hasRoute:function(){return Boolean(lastRoute);},
       fitRoute:function(){
         if(!lastRoute)return false;
@@ -506,7 +522,7 @@
     map.on('webglcontextlost',function(){summary('Map graphics paused by the browser. Refresh this page to restore the map.');});
     document.getElementById('cityCenter').onclick=function(){
       const point=window.gorideCurrentLocation;
-      map.easeTo({center:point && map.getMaxBounds().contains([point.lng,point.lat]) ? [point.lng,point.lat] : biratnagar,zoom:14});
+      map.easeTo({center:point && new maplibregl.LngLatBounds(biratnagarBounds).contains([point.lng,point.lat]) ? [point.lng,point.lat] : biratnagar,zoom:14});
     };
     map.on('idle',function(){el.dataset.streets='true';});
     var mapMenu=document.getElementById('mapMenu');if(mapMenu)mapMenu.onclick=function(e){e.stopPropagation();var settings=document.getElementById('settingsTrigger');if(settings)settings.click();mapMenu.setAttribute('aria-expanded',settings?settings.getAttribute('aria-expanded'):'false');};
@@ -529,11 +545,25 @@
     async function updateRoute(){
       var a=window.goridePickupCoordinates,b=window.gorideDestinationCoordinates;
       if(!a||!b)return;
+      if(a.lat===b.lat&&a.lng===b.lng){summary('Choose different pickup and destination pins.');return;}
+      // Keep both stops in view even when the road service is slow or offline.
+      // The city browsing bounds apply to the whole canvas, including the area
+      // covered by the mobile sheet. Allow a wider view during route review.
+      centeredOnGps=true;
+      reviewingStops=true;
+      map.stop();
+      map.setPadding({top:0,bottom:0,left:0,right:0});
+      map.setMaxBounds(null).setMinZoom(9);
+      var stops=new maplibregl.LngLatBounds([a.lng,a.lat],[a.lng,a.lat]);
+      stops.extend([b.lng,b.lat]);
+      map.fitBounds(stops,{padding:viewPadding(),maxZoom:15,duration:0});
       summary('Calculating route…');
       try{
         if(!map.isStyleLoaded())await new Promise(function(resolve){map.once('idle',resolve);setTimeout(resolve,5000);});
         initRouteLayer();
-        var response=await fetch('https://router.project-osrm.org/route/v1/driving/'+a.lng+','+a.lat+';'+b.lng+','+b.lat+'?overview=full&geometries=geojson');
+        if(a!==window.goridePickupCoordinates||b!==window.gorideDestinationCoordinates)return;
+        var response=await fetch('https://router.project-osrm.org/route/v1/driving/'+a.lng+','+a.lat+';'+b.lng+','+b.lat+'?overview=full&geometries=geojson',
+          {signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(8000):undefined});
         if(!response.ok)throw new Error('Routing service unavailable');
         var data=await response.json();
         if(!data.routes||!data.routes[0])throw new Error('No route found');
@@ -545,14 +575,17 @@
           pickupMarker.on('dragend',function(){var p=pickupMarker.getLngLat();window.dispatchEvent(new CustomEvent('goride:pin-moved',{detail:{kind:'pickup',lat:p.lat,lng:p.lng}}));});
         }
         pickupMarker.setLngLat([a.lng,a.lat]).addTo(map);
-        // Share the road distance so every fare in the booking sheet uses it.
+        // Road distance is for journey time only. Pricing uses the two confirmed pins.
         window.gorideRoute={from:a,to:b,km:km,mins:mins};
         if(typeof updateFare==='function')updateFare();
         summary(km.toFixed(1)+' km · about '+mins+' min by road');
         var bounds=new maplibregl.LngLatBounds();
         route.geometry.coordinates.forEach(function(point){bounds.extend(point);});
         if(!bounds.isEmpty())map.fitBounds(bounds,{padding:viewPadding(),maxZoom:15,duration:700});
-      }catch(err){summary('Route service unavailable. Your pickup and destination pins are saved.');}
+      }catch(err){
+        if(a===window.goridePickupCoordinates&&b===window.gorideDestinationCoordinates)
+          window.dispatchEvent(new Event('goride:route-unavailable'));
+      }
     }
     window.addEventListener('goride:route-preview',updateRoute);
     window.addEventListener('goride:place-selected',function(event){

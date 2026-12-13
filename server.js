@@ -934,6 +934,20 @@ async function dispatchNextOffer(rideId, refill = false) {
   });
 }
 
+// A passenger becomes a driver applicant on the same account: same email, phone and ride
+// history. Driving still needs an admin-approved application; drivers can keep booking rides.
+// This only ever moves passenger -> driver, never to admin.
+route("POST", "/api/account/become-driver", async ({ user, authUser }) => {
+  if (user.role === "driver") return { user: { name: user.name, phone: user.phone, role: user.role }, alreadyDriver: true };
+  if (user.role !== "passenger") throw new HttpError(403, "Only passenger accounts can apply to drive.");
+  if (authUser?.emailVerified !== true) throw new HttpError(403, "Verify your email address before applying to drive.");
+  const taken = await db.query("select 1 from users where phone = $1 and role = 'driver' and id <> $2 limit 1", [user.phone, user.id]);
+  if (taken.rowCount) throw new HttpError(409, "This phone number already belongs to a driver account. Sign in to that account to drive.");
+  const result = await db.query("update users set role = 'driver' where id = $1 and role = 'passenger' returning name, phone, role", [user.id]);
+  if (!result.rowCount) throw new HttpError(409, "Your account changed. Refresh the page and try again.");
+  return { user: result.rows[0] };
+});
+
 // Signed-in users edit their own display name and profile photo.
 route("PATCH", "/api/profile", async ({ user, body }) => {
   let update;

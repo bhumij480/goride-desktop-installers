@@ -21,8 +21,6 @@
   /* ------------------------------------------------------- address lookup */
   const cache = new Map();
   let lastLookupAt = 0;
-  const cache = new Map();
-  let lastLookupAt = 0;
   async function reverseGeocode(lat, lng) {
     const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
     if (cache.has(key)) return cache.get(key);

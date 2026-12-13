@@ -362,6 +362,7 @@ async function main() {
       ["E2E-TRIP-" + Date.now(), driverPhone]
     );
     assert.equal((await post(port, "/api/driver/availability", driverCookie, { online: true })).status, 200);
+    assert.equal((await post(port, "/api/locations", driverCookie, { lat: null, lng: 87 })).status, 400);
     assert.equal((await post(port, "/api/locations", driverCookie, trip.pickupCoords)).status, 200);
     const next = await book(peer, { vehicle: "Car", expectedFare: 208, pickupNote: "Meet by the west gate",
       verifyPickup: true, quietRide: true, chatOnly: true });
@@ -379,8 +380,17 @@ async function main() {
     assert.equal(waiting.json.rides.find(r => r.id === next.json.id).hasLiveOffer, true);
     const advance = (action, cookie = driverCookie, extra = {}) =>
       request(port, "/api/rides/" + next.json.id, { method: "PATCH", cookie, body: { action, ...extra } });
+    const tracking = cookie => request(peer, "/api/rides/" + next.json.id + "/tracking", { cookie });
+    assert.equal((await tracking(passengerCookie)).status, 404);
     const acceptedRide = await advance("accept");
     assert.equal(acceptedRide.status, 200, acceptedRide.text);
+    assert.equal((await tracking(driverCookie)).status, 404);
+    assert.equal((await tracking(passengerCookie)).json.position, null, "do not reuse a pre-match location");
+    assert.equal((await post(port, "/api/locations", driverCookie, trip.pickupCoords)).status, 200);
+    const fix = (await tracking(passengerCookie)).json.position;
+    assert.deepEqual(fix, { ...trip.pickupCoords, updatedAt: fix.updatedAt });
+    assert.ok(Number.isFinite(fix.updatedAt));
+    assert.deepEqual((await request(peer, "/api/locations", { cookie: passengerCookie })).json, []);
     assert.equal(acceptedRide.json.chat[0].text, "Meet by the west gate");
     const currentTrip = async cookie => {
       const snapshot = await request(peer, "/api/state", { cookie });
@@ -445,10 +455,12 @@ async function main() {
        returning updated_at < now() - interval '2 minutes' as stale`, [driverPhone]
     );
     assert.equal(stale.rows[0].stale, true);
+    assert.equal((await tracking(passengerCookie)).json.position, null);
     assert.equal((await follow(token)).json.remainingKm, null);
     assert.equal((await book(peer)).status, 409);
     const completed = await advance("complete");
     assert.equal(completed.status, 200, completed.text);
+    assert.equal((await tracking(passengerCookie)).status, 404);
     assert.equal(completed.json.driverEarning, 187);
     assert.equal(completed.json.commission, 21);
     assert.deepEqual((await follow(token)).json, { status: "completed" });
@@ -476,6 +488,50 @@ async function main() {
     assert.equal((await noPin("arrive")).status, 200);
     assert.equal((await noPin("start")).status, 200);
     assert.equal((await noPin("complete")).status, 200);
+    // All four drivers are outside 4 km. No state poll should be needed to
+    // get a first offer or to replace a declined offer while two are pending.
+    await post(port, "/api/driver/availability", driverCookie, { online: true });
+    const outside = { ...trip.pickupCoords, lat: trip.pickupCoords.lat + 0.04 };
+    await post(port, "/api/locations", driverCookie, outside);
+    for (let i = 1; i <= 3; i++) {
+      const phone = "984121237" + i;
+      await client.query("insert into users (name, phone, role, password_hash) values ('Other', $1, 'driver', 'fixture')", [phone]);
+      await client.query(`insert into driver_applications (id, phone, name, vehicle, vehicle_number, vehicle_model, vehicle_color, subscription_plan, status)
+        values ($1, $2, 'Other', 'Car', $3, 'Alto', 'Silver', 'demo_free', 'approved')`, ["EXTRA-" + i, phone, "TEST " + i]);
+      await client.query("insert into driver_status (phone, online) values ($1, true)", [phone]);
+      await client.query(`insert into driver_locations (id, name, phone, role, lat, lng, updated_at)
+        values ($1, 'Other', $2, 'driver', $3, $4, now())`, ["driver:" + phone, phone, outside.lat + 0.009 * i, outside.lng]);
+    }
+    const wider = await book(port, { vehicle: "Car", expectedFare: 208 });
+    assert.equal(wider.status, 200, wider.text);
+    const pending = async (id = wider.json.id) => (await client.query(
+      "select driver_phone from ride_offers where ride_id = $1 and status = 'offered'", [id]
+    )).rows.map(row => row.driver_phone);
+    const before = await pending();
+    assert.equal(before.length, 3);
+    assert.ok(before.includes(driverPhone));
+    const decline = await request(peer, "/api/rides/" + wider.json.id, {
+      method: "PATCH", cookie: driverCookie, body: { action: "decline" }
+    });
+    assert.equal(decline.status, 200, decline.text);
+    const after = await pending();
+    assert.equal(after.length, 3);
+    assert.ok(!after.includes(driverPhone));
+    assert.equal(after.filter(phone => before.includes(phone)).length, 2);
+    const cancelWider = await request(port, "/api/rides/" + wider.json.id, {
+      method: "PATCH", cookie: passengerCookie, body: { action: "cancel" }
+    });
+    assert.equal(cancelWider.status, 200);
+    assert.deepEqual(await pending(), [], "cancelling immediately frees every offered driver");
+    const retry = await book(peer, { vehicle: "Car", expectedFare: 208 });
+    assert.equal(retry.status, 200, retry.text);
+    assert.equal((await pending(retry.json.id)).length, 3);
+    assert.ok((await pending(retry.json.id)).includes(driverPhone));
+    const offline = await post(port, "/api/driver/availability", driverCookie, { online: false });
+    assert.equal(offline.status, 200);
+    assert.equal((await pending(retry.json.id)).length, 3);
+    assert.ok(!(await pending(retry.json.id)).includes(driverPhone));
+    console.log("Private live tracking, immediate wider matching and offer refill after decline or offline passed.");
     console.log("PIN database guard, cancelled links and opt-out trip passed.");
     console.log("Private preferences, pickup PIN, locked retries, revocation and link expiry passed.");
     console.log("Dispatch, private pickup notes, chat, ride lifecycle and driver earnings passed.");

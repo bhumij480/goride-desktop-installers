@@ -248,12 +248,26 @@ async function driverOnline(phone) {
 }
 
 async function setDriverOffline(phone) {
-  await db.query(
-    `insert into driver_status (phone, online, updated_at) values ($1, false, now())
-     on conflict (phone) do update set online = false, updated_at = now()`,
-    [phone]
-  );
-  await db.query("delete from driver_locations where phone = $1 and role = 'driver'", [phone]);
+  const withdrawn = await db.withClient(async client => {
+    await client.query("begin");
+    try {
+      await client.query(
+        `insert into driver_status (phone, online, updated_at) values ($1, false, now())
+         on conflict (phone) do update set online = false, updated_at = now()`, [phone]
+      );
+      await client.query("delete from driver_locations where phone = $1 and role = 'driver'", [phone]);
+      const result = await client.query(
+        `update ride_offers set status = 'cancelled', responded_at = now()
+          where driver_phone = $1 and status = 'offered' and expires_at > now() returning ride_id`, [phone]
+      );
+      await client.query("commit");
+      return result.rows;
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    }
+  });
+  for (const row of withdrawn) await tryDispatch(row.ride_id, true);
 }
 
 function readDriverFields(body, { allowMissingQr = false } = {}) {
@@ -804,12 +818,12 @@ route("GET", "/api/admin/overview", async ({ user, req }) => {
 /* Instant Neighbour Dispatch (IND): rank in one pass, then broadcast concurrently. */
 const DRIVER_OFFER_SECONDS = 20;
 const DRIVER_OFFER_BATCH_SIZE = 3;
-async function dispatchNextOffer(rideId) {
+async function dispatchNextOffer(rideId, refill = false) {
   return db.withClient(async client => {
     await client.query("begin");
     try {
       await client.query("select pg_advisory_xact_lock(hashtext($1))", [String(rideId)]);
-      await client.query(
+      const expired = await client.query(
         "update ride_offers set status = 'expired', responded_at = now() where ride_id = $1 and status = 'offered' and expires_at <= now()",
         [rideId]
       );
@@ -826,7 +840,8 @@ async function dispatchNextOffer(rideId) {
         "select count(*)::int as total from ride_offers where ride_id = $1 and status = 'offered' and expires_at > now()",
         [rideId]
       );
-      if (Number(pending.rows[0]?.total || 0) > 0) {
+      const occupied = pending.rows[0].total;
+      if (occupied >= DRIVER_OFFER_BATCH_SIZE || (occupied && !refill && !expired.rowCount)) {
         await client.query("commit");
         return { offered: false, waiting: true };
       }
@@ -837,7 +852,9 @@ async function dispatchNextOffer(rideId) {
         return { offered: false, reason: "pickup_coordinates_missing" };
       }
       const dispatchRound = Math.max(0, Number(ride.dispatch_round) || 0);
-      const radiusKm = Math.min(matching.MAX_CANDIDATE_KM, 4 + dispatchRound * 4);
+      // One query covers the full service radius. Pick the closest nonempty band
+      // after vehicle, availability and passenger preferences have been applied.
+      const radiusKm = matching.MAX_CANDIDATE_KM;
       const latDelta = radiusKm / 110.574;
       const lngDelta = radiusKm / Math.max(1, 111.320 * Math.cos(pickupLat * Math.PI / 180));
       const driverRows = await client.query(
@@ -863,7 +880,7 @@ async function dispatchNextOffer(rideId) {
             and l.phone <> $6`,
         [rideId, pickupLat - latDelta, pickupLat + latDelta, pickupLng - lngDelta, pickupLng + lngDelta, ride.passenger_phone]
       );
-      const candidates = matching.rankCandidates(
+      const ranked = matching.rankCandidates(
         { vehicle: ride.vehicle, pickupLat, pickupLng, requestedFemaleDriver: Boolean(ride.requested_female_driver) },
         driverRows.rows.map(driver => ({
           phone: driver.phone, name: driver.name, vehicle: driver.vehicle,
@@ -879,21 +896,36 @@ async function dispatchNextOffer(rideId) {
           lastSeenMin: Number(driver.last_seen_min)
         }))
       );
-      const batch = candidates.slice(0, DRIVER_OFFER_BATCH_SIZE);
+      const round = occupied ? Math.max(0, dispatchRound - 1) : dispatchRound;
+      const band = matching.dispatchBand(ranked, 4 + round * 4);
+      const batch = band.candidates.slice(0, DRIVER_OFFER_BATCH_SIZE - occupied);
       if (!batch.length) {
-        await client.query("update rides set dispatch_round = dispatch_round + 1 where id = $1 and status = 'searching'", [rideId]);
+        if (!occupied) await client.query("update rides set updated_at = now() where id = $1 and status = 'searching'", [rideId]);
         await client.query("commit");
-        return { offered: false, reason: ride.requested_female_driver ? "preferred_driver_unavailable" : "no_eligible_driver", searchedRadiusKm: radiusKm };
+        return { offered: false, reason: ride.requested_female_driver ? "preferred_driver_unavailable" : "no_eligible_driver", searchedRadiusKm: band.radiusKm };
       }
-      const phones = batch.map(candidate => candidate.phone);
+      // Different rides can be dispatched concurrently. Lock only the selected
+      // drivers, then recheck their pending offers in a fresh statement snapshot.
+      const locked = await client.query(
+        "select phone from driver_status where phone = any($1::text[]) and online order by phone for update skip locked",
+        [batch.map(candidate => candidate.phone)]
+      );
+      const phones = locked.rows.map(driver => driver.phone);
       const inserted = await client.query(
-        "insert into ride_offers (ride_id, driver_phone, status, expires_at) select $1, phone, 'offered', now() + ($3 * interval '1 second') from unnest($2::text[]) as phone on conflict (ride_id, driver_phone) do nothing returning driver_phone, expires_at",
+        `insert into ride_offers (ride_id, driver_phone, status, expires_at)
+         select $1, phone, 'offered', now() + ($3 * interval '1 second')
+           from unnest($2::text[]) as selected(phone)
+          where not exists (select 1 from ride_offers pending where pending.driver_phone = selected.phone
+                             and pending.status = 'offered' and pending.expires_at > now())
+         on conflict (ride_id, driver_phone) do nothing returning driver_phone, expires_at`,
         [rideId, phones, DRIVER_OFFER_SECONDS]
       );
-      if (inserted.rowCount) await client.query("update rides set dispatch_round = dispatch_round + 1 where id = $1 and status = 'searching'", [rideId]);
+      if (inserted.rowCount && !occupied) {
+        await client.query("update rides set dispatch_round = dispatch_round + 1 where id = $1 and status = 'searching'", [rideId]);
+      }
       await client.query("commit");
       return inserted.rowCount
-        ? { offered: true, batchSize: inserted.rowCount, searchedRadiusKm: radiusKm, expiresAt: inserted.rows[0].expires_at }
+        ? { offered: true, batchSize: inserted.rowCount, searchedRadiusKm: band.radiusKm, expiresAt: inserted.rows[0].expires_at }
         : { offered: false, reason: "candidates_already_contacted" };
     } catch (error) {
       await client.query("rollback");
@@ -923,9 +955,9 @@ route("PATCH", "/api/profile", async ({ user, body }) => {
 
 // Booking has already committed. A failed offer must not look like a failed
 // booking to the rider. The next state poll can safely retry under the ride lock.
-async function tryDispatch(id) {
+async function tryDispatch(id, refill = false) {
   try {
-    await dispatchNextOffer(id);
+    await dispatchNextOffer(id, refill);
   } catch (error) {
     console.error("Ride dispatch deferred", id, error.code || error.name);
   }
@@ -949,8 +981,8 @@ route("GET", "/api/state", async ({ user }) => {
   const openRideIds = await db.query(
     `select id from rides r where status = 'searching'
         and pickup_lat is not null and pickup_lng is not null
-        and not exists (select 1 from ride_offers o where o.ride_id = r.id
-                         and o.status = 'offered' and o.expires_at > now())
+        and (not exists (select 1 from ride_offers o where o.ride_id = r.id and o.status = 'offered')
+          or exists (select 1 from ride_offers o where o.ride_id = r.id and o.status = 'offered' and o.expires_at <= now()))
       order by updated_at asc, id limit 25`
   );
   for (const item of openRideIds.rows) await tryDispatch(item.id);
@@ -1158,6 +1190,10 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
         if (!currentRide || currentRide.status !== "searching") {
           throw new HttpError(409, "This ride has already been accepted or is no longer available.");
         }
+        const available = await client.query(
+          "select phone from driver_status where phone = $1 and online for update", [user.phone]
+        );
+        if (!available.rowCount) throw new HttpError(409, "Go online before accepting a ride.");
         const offer = await client.query(
           "select id from ride_offers where ride_id = $1 and driver_phone = $2 and status = 'offered' and expires_at > now() for update",
           [ride.id, user.phone]
@@ -1210,14 +1246,18 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
     }
     if (ride.status !== "searching") throw new HttpError(409, "This ride is no longer available.");
     const declined = await db.query(
-      `insert into ride_declines (ride_id, driver_phone)
-       select id, $2 from rides where id = $1 and status = 'searching'
+      `with declined as (
+         update ride_offers set status = 'declined', responded_at = now()
+          where ride_id = $1 and driver_phone = $2 and status = 'offered' and expires_at > now()
+          returning ride_id, driver_phone
+       )
+       insert into ride_declines (ride_id, driver_phone)
+       select ride_id, driver_phone from declined
        on conflict (ride_id, driver_phone) do nothing`,
       [ride.id, user.phone]
     );
-    if (!declined.rowCount) throw new HttpError(409, "This ride is no longer available.");
-    await db.query("update ride_offers set status = 'declined', responded_at = now() where ride_id = $1 and driver_phone = $2 and status = 'offered'", [ride.id, user.phone]);
-    await dispatchNextOffer(ride.id);
+    if (!declined.rowCount) throw new HttpError(409, "This offer is no longer available.");
+    await tryDispatch(ride.id, true);
     return { id: ride.id, declined: true };
   }
 
@@ -1285,18 +1325,33 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
       at: new Date().toISOString(),
       kind: "cancellation"
     };
-    const updated = await db.query(
-      `update rides
-          set status = 'cancelled',
-              chat = coalesce(chat, '[]'::jsonb) || $3::jsonb,
-              updated_at = now()
-        where id = $1 and status = any($4::text[])
-          and ${isPassenger ? "passenger_phone" : "driver_phone"} = $2
-        returning *`,
-      [ride.id, user.phone, JSON.stringify([cancellationEvent]), allowedStatuses]
-    );
-    if (!updated.rowCount) throw new HttpError(409, "This ride can no longer be cancelled.");
-    return mapRide(updated.rows[0], user);
+    return db.withClient(async client => {
+      await client.query("begin");
+      try {
+        // Use the dispatch lock so a concurrent offer cannot outlive a cancellation.
+        await client.query("select pg_advisory_xact_lock(hashtext($1))", [String(ride.id)]);
+        const updated = await client.query(
+          `update rides
+              set status = 'cancelled',
+                  chat = coalesce(chat, '[]'::jsonb) || $3::jsonb,
+                  updated_at = now()
+            where id = $1 and status = any($4::text[])
+              and ${isPassenger ? "passenger_phone" : "driver_phone"} = $2
+            returning *`,
+          [ride.id, user.phone, JSON.stringify([cancellationEvent]), allowedStatuses]
+        );
+        if (!updated.rowCount) throw new HttpError(409, "This ride can no longer be cancelled.");
+        await client.query(
+          "update ride_offers set status = 'cancelled', responded_at = now() where ride_id = $1 and status = 'offered'",
+          [ride.id]
+        );
+        await client.query("commit");
+        return mapRide(updated.rows[0], user);
+      } catch (error) {
+        await client.query("rollback");
+        throw error;
+      }
+    });
   }
 
   throw new HttpError(400, "Unknown ride action.");
@@ -1429,70 +1484,63 @@ route("POST", "/api/driver/availability", async ({ user, body }) => {
   }
 
   const online = Boolean(body.online);
-  await db.query(
-    `insert into driver_status (phone, online, updated_at) values ($1, $2, now())
-     on conflict (phone) do update set online = excluded.online, updated_at = now()`,
-    [user.phone, online]
-  );
-  if (!online) {
-    await db.query("delete from driver_locations where phone = $1 and role = 'driver'", [user.phone]);
+  if (online) {
+    await db.query(
+      `insert into driver_status (phone, online, updated_at) values ($1, true, now())
+       on conflict (phone) do update set online = true, updated_at = now()`, [user.phone]
+    );
+  } else {
+    await setDriverOffline(user.phone);
   }
   return { online };
 });
 
+// Exact coordinates never travel in the general state or demand feed.
+route("GET", "/api/rides/:id/tracking", async ({ user, params }) => {
+  const result = await db.query(
+    `select l.lat, l.lng, l.updated_at, r.status
+       from rides r
+       left join driver_locations l on l.phone = r.driver_phone and l.role = 'driver'
+        and l.updated_at >= r.accepted_at and l.updated_at > now() - interval '45 seconds'
+        and exists (select 1 from driver_applications a where a.phone = l.phone and a.status = 'approved')
+      where r.id = $1 and r.passenger_phone = $2
+        and r.status in ('accepted', 'arrived', 'in_progress')`,
+    [params.id, user.phone]
+  );
+  const row = result.rows[0];
+  if (!row) throw new HttpError(404, "Live trip unavailable.");
+  return {
+    serverTime: Date.now(), status: row.status,
+    position: row.updated_at ? { lat: Number(row.lat), lng: Number(row.lng), updatedAt: row.updated_at.getTime() } : null
+  };
+});
+
 route("GET", "/api/locations", async ({ user }) => {
-  let result;
   if (user.role === "admin") {
-    result = await db.query(
-      `select id, name, lat, lng, updated_at
-         from driver_locations
+    const result = await db.query(
+      `select name, lat, lng, updated_at from driver_locations
         where role = 'driver' and updated_at > now() - interval '2 minutes'`
     );
-  } else if (user.role === "passenger") {
-    result = await db.query(
-      `select l.id, l.name, l.lat, l.lng, l.updated_at,
-              exists (
-                select 1 from rides mine
-                 where mine.driver_phone = l.phone and mine.status in ('accepted', 'arrived', 'in_progress') and mine.passenger_phone = $1
-              ) as is_assigned
-         from driver_locations l
-         join driver_status s on s.phone = l.phone
-         join driver_applications a on a.phone = l.phone and a.status = 'approved'
-        where l.role = 'driver'
-          and (s.online = true or exists (
-            select 1 from rides active
-             where active.driver_phone = l.phone and active.status in ('accepted', 'arrived', 'in_progress')
-          ))
-          and l.updated_at > now() - interval '2 minutes'`,
-      [user.phone]
-    );
-  } else {
-    result = await db.query(
-      `select l.id, l.name, l.phone, l.lat, l.lng, l.updated_at
-         from driver_locations l
-         join driver_status s on s.phone = l.phone
-         join driver_applications a on a.phone = l.phone and a.status = 'approved'
-        where l.role = 'driver'
-          and (s.online = true or exists (
-            select 1 from rides active
-             where active.driver_phone = l.phone and active.status in ('accepted', 'arrived', 'in_progress')
-          ))
-          and l.updated_at > now() - interval '2 minutes'`
-    );
+    return result.rows.map(row => ({ name: row.name, lat: row.lat, lng: row.lng, updatedAt: row.updated_at.getTime() }));
   }
-  return result.rows.map(row => ({
-    name: row.name,
-    lat: row.lat,
-    lng: row.lng,
-    isSelf: row.phone === user.phone,
-    isAssigned: Boolean(row.is_assigned),
-    updatedAt: row.updated_at.getTime()
-  }));
+  if (user.role !== "driver") return [];
+  // The demand panel counts nearby available drivers. It needs neither names
+  // nor exact coordinates and must exclude drivers already on a trip.
+  const result = await db.query(
+    `select round(l.lat::numeric, 2) as lat, round(l.lng::numeric, 2) as lng
+       from driver_locations l
+       join driver_status s on s.phone = l.phone and s.online
+       join driver_applications a on a.phone = l.phone and a.status = 'approved'
+      where l.role = 'driver' and l.phone <> $1 and l.updated_at > now() - interval '2 minutes'
+        and not exists (select 1 from rides active where active.driver_phone = l.phone
+                         and active.status in ('accepted', 'arrived', 'in_progress'))`,
+    [user.phone]
+  );
+  return result.rows.map(row => ({ lat: Number(row.lat), lng: Number(row.lng) }));
 });
 
 route("POST", "/api/locations", async ({ user, body }) => {
-  const lat = Number(body.lat);
-  const lng = Number(body.lng);
+  const { lat, lng } = body;
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     throw new HttpError(400, "Latitude must be between -90 and 90 and longitude between -180 and 180.");
   }
@@ -1777,7 +1825,7 @@ route("POST", "/api/admin/rides/:id/assign", async ({ params, body, user }) => {
   const beforeState = { status: ride.status };
   const updated = await db.query(
     `update rides
-        set status = 'accepted', driver_phone = $2
+        set status = 'accepted', driver_phone = $2, accepted_at = now()
       where id = $1 and status = 'searching'
       returning *`,
     [ride.id, chosen.phone]

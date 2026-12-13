@@ -70,6 +70,7 @@
           <p class="settings-title">GoRide</p>
           <button type="button" id="cityProfile"><svg class="icon" aria-hidden="true"><use href="#i-user"/></svg><span><b>Profile</b><small>Your account details</small></span></button>
           <button type="button" id="cityDrive"><svg class="icon" aria-hidden="true"><use href="#i-wheel"/></svg><span><b>Driver dashboard</b><small>Availability and ride requests</small></span></button>
+          <button type="button" id="rideAlerts" aria-pressed="false"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M4 17h16l-2-3V9a6 6 0 0 0-12 0v5zM10 20a2 2 0 0 0 4 0M12 3V2"/></svg><span><b>Ride alerts</b><small id="rideAlertStatus" aria-live="polite">Enable while GoRide is open</small></span></button>
           <button type="button" id="viewHistoryBtn"><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg><span><b>Ride history</b><small>Previous trips and fares</small></span></button>
           <hr>
           <button type="button" id="clearHistoryBtn"><svg class="icon" aria-hidden="true"><use href="#i-hide"/></svg><span><b>Hide ride history</b><small>On this device only</small></span></button>
@@ -394,7 +395,10 @@
   </script>
   <script src="/city-search.js"></script>
   <script src="/ride-pricing.js"></script>
+  <script src="/ride-progress.js"></script>
+  <script src="/ride-alerts.js"></script>
   <script src="app.js"></script>
+  <script src="/live-ride.js"></script>
   <script src="/trip-sharing.js"></script>
   <script src="local-features.js"></script>
   <script src="assistive-features.js"></script>
@@ -411,6 +415,7 @@
     // Road map (default), satellite and terrain all live in one style: public/map-style.json.
     function summary(message){var node=document.getElementById('routeSummary');if(node)node.textContent=message;}
     var currentLocationMarker=null, pickupMarker=null;
+    var liveTarget=null, liveDriver=null;
     // Destination: navy teardrop with an amber centre. Pickup: navy ring.
     function pinElement(kind,label){
       var node=document.createElement('div');
@@ -503,17 +508,63 @@
       var place=document.getElementById('cityPlace');
       var open=sheet&&(!sheet.hidden||(place&&!place.hidden));
       var sheetH=open?(sheet.offsetHeight||240):0;
-      var pad=desktop?{top:128,bottom:64,left:sheetH?448:64,right:96}:{top:164,bottom:sheetH+52,left:40,right:72};
+      var pad=desktop?{top:liveTarget?154:128,bottom:64,left:sheetH?448:64,right:96}:{top:164,bottom:sheetH+(liveTarget?72:52),left:40,right:72};
       if(pad.top+pad.bottom>h-80)pad.bottom=Math.max(32,h-80-pad.top);
       if(pad.left+pad.right>w-80)pad.left=40;
       return pad;
     }
     window.gorideMapPadding=viewPadding;
+    function showLeg(leg){
+      if(!leg){
+        if(liveTarget)liveTarget.remove();
+        if(liveDriver)liveDriver.remove();
+        liveTarget=liveDriver=null;
+        setRoute([]);
+        reviewingStops=false;
+        map.setMaxBounds(biratnagarBounds).setMinZoom(12.5);
+        return;
+      }
+      var point=leg.point, target=leg.target;
+      if(!liveTarget){
+        if(pickupMarker)pickupMarker.remove();
+        if(destMarker)destMarker.remove();
+        centeredOnGps=reviewingStops=true;
+        map.stop().setPadding({top:0,bottom:0,left:0,right:0});
+        map.setMaxBounds(null).setMinZoom(9);
+        var pin=pinElement(leg.pickup?'pickup':'dest',leg.pickup?'Confirmed pickup':'Trip destination');
+        liveTarget=new maplibregl.Marker({element:pin,anchor:leg.pickup?'center':'bottom'})
+          .setLngLat([target.lng,target.lat]).addTo(map);
+      }
+      if(lastRoute!==(leg.line||null))setRoute(leg.line||[]);
+      if(!point){
+        if(liveDriver)liveDriver.remove();
+        liveDriver=null;
+        return;
+      }
+      if(!liveDriver){
+        var node=document.createElement('div');
+        node.className='goride-live-driver';
+        node.setAttribute('aria-label','Your driver');
+        node.setAttribute('role','img');
+        var icon=leg.vehicle==='Bike'?'bike':leg.vehicle==='Auto'?'auto':'car';
+        node.innerHTML='<svg class="icon" aria-hidden="true"><use href="#i-'+icon+'"/></svg>';
+        liveDriver=new maplibregl.Marker({element:node,anchor:'center'})
+          .setLngLat([point.lng,point.lat]).addTo(map);
+      }else liveDriver.setLngLat([point.lng,point.lat]);
+      if(leg.fit){
+        var bounds=new maplibregl.LngLatBounds([target.lng,target.lat],[target.lng,target.lat]);
+        bounds.extend([point.lng,point.lat]);
+        if(leg.line)leg.line.forEach(function(pair){bounds.extend(pair);});
+        map.fitBounds(bounds,{padding:viewPadding(),maxZoom:16,duration:0});
+      }
+    }
     // Used by map-tools.js: tap/long-press picking, choose-on-map, pin updates and route framing.
     window.GoRideMap={
       map:map,
       padding:viewPadding,
+      showLeg:showLeg,
       clearStop:function(kind){
+        if(liveTarget)return;
         setRoute([]);
         if(reviewingStops){
           reviewingStops=false;
@@ -529,6 +580,7 @@
         map.fitBounds(bounds,{padding:viewPadding(),maxZoom:16,duration:600});return true;
       },
       moveDestinationPin:function(lat,lng,label){
+        if(liveTarget)return;
         if(!destMarker){
           destMarker=new maplibregl.Marker({element:pinElement('dest','Destination: '+(label||'pinned location')+'. Drag to adjust.'),anchor:'bottom',draggable:true});
           destMarker.on('dragend',function(){var p=destMarker.getLngLat();window.dispatchEvent(new CustomEvent('goride:pin-moved',{detail:{kind:'dest',lat:p.lat,lng:p.lng}}));});
@@ -536,6 +588,7 @@
         destMarker.setLngLat([lng,lat]).addTo(map);
       },
       movePickupPin:function(lat,lng){
+        if(liveTarget)return;
         if(!pickupMarker){
           pickupMarker=new maplibregl.Marker({element:pinElement('pickup','Pickup. Drag to adjust.'),anchor:'center',draggable:true});
           pickupMarker.on('dragend',function(){var p=pickupMarker.getLngLat();window.dispatchEvent(new CustomEvent('goride:pin-moved',{detail:{kind:'pickup',lat:p.lat,lng:p.lng}}));});
@@ -569,6 +622,7 @@
     // during every drag, and resizing mid-drag cancelled the pan.
     if('ResizeObserver' in window)new ResizeObserver(resizeMap).observe(el);
     async function updateRoute(){
+      if(liveTarget)return;
       var a=window.goridePickupCoordinates,b=window.gorideDestinationCoordinates;
       if(!a||!b)return;
       if(a.lat===b.lat&&a.lng===b.lng){summary('Choose different pickup and destination pins.');return;}
@@ -587,14 +641,14 @@
       try{
         if(!map.isStyleLoaded())await new Promise(function(resolve){map.once('idle',resolve);setTimeout(resolve,5000);});
         initRouteLayer();
-        if(a!==window.goridePickupCoordinates||b!==window.gorideDestinationCoordinates)return;
+        if(liveTarget||a!==window.goridePickupCoordinates||b!==window.gorideDestinationCoordinates)return;
         var response=await fetch('https://router.project-osrm.org/route/v1/driving/'+a.lng+','+a.lat+';'+b.lng+','+b.lat+'?overview=full&geometries=geojson',
           {signal:typeof AbortSignal.timeout==='function'?AbortSignal.timeout(8000):undefined});
         if(!response.ok)throw new Error('Routing service unavailable');
         var data=await response.json();
         if(!data.routes||!data.routes[0])throw new Error('No route found');
         var route=data.routes[0],km=route.distance/1000,mins=Math.round(route.duration/60);
-        if(a!==window.goridePickupCoordinates||b!==window.gorideDestinationCoordinates)return;
+        if(liveTarget||a!==window.goridePickupCoordinates||b!==window.gorideDestinationCoordinates)return;
         initRouteLayer();setRoute(route.geometry.coordinates);
         if(!pickupMarker){
           pickupMarker=new maplibregl.Marker({element:pinElement('pickup','Pickup. Drag to adjust.'),anchor:'center',draggable:true});
@@ -615,6 +669,7 @@
     }
     window.addEventListener('goride:route-preview',updateRoute);
     window.addEventListener('goride:place-selected',function(event){
+      if(liveTarget)return;
       var place=event.detail;
       if(destMarker)destMarker.remove();
       destMarker=new maplibregl.Marker({element:pinElement('dest','Destination: '+place.name+'. Drag to adjust.'),anchor:'bottom',draggable:true}).setLngLat([place.lng,place.lat]).addTo(map);
@@ -622,7 +677,7 @@
       centeredOnGps=true;
       map.easeTo({center:[place.lng,place.lat],zoom:16,padding:viewPadding()});
     });
-    window.addEventListener('goride:place-cleared',function(){if(destMarker){destMarker.remove();destMarker=null;}if(pickupMarker)pickupMarker.remove();setRoute([]);});
+    window.addEventListener('goride:place-cleared',function(){if(liveTarget)return;if(destMarker){destMarker.remove();destMarker=null;}if(pickupMarker)pickupMarker.remove();setRoute([]);});
     window.addEventListener('load',resizeMap);
     setTimeout(resizeMap,500);
   })();

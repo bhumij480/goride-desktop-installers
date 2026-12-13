@@ -14,7 +14,11 @@
   let ownMarkers = {};
   let ownAccuracyCircles = {};
   let sharedMarkers = {};
-  let locations = [];
+  let lastSampleTime = 0;
+  let sentAt = -Infinity;
+  let sending = false;
+  let requestingFix = false;
+  let shareContext = null;
   let locationRequestPending = false;
   let pickupManuallyEdited = false;
   let lastReverseGeocodeAt = 0;
@@ -59,23 +63,52 @@
       (state.driver.online || currentAssignedRide()));
   }
 
-  async function refreshLocations() {
-    if (!currentUser()) return;
-    try {
-      locations = await GoRide.api('/api/locations');
-    } catch {
-      return;
-    }
-    renderAllMaps();
+  // A timer must never relabel a cached position as a new fix. Acquire a
+  // fresh sample for stationary drivers, and let the watch handle movement.
+  function watchMovement() {
+    if (watchId !== null || !navigator.geolocation?.watchPosition) return;
+    watchId = navigator.geolocation.watchPosition(pos => updateMyPosition(pos, false), err => setGpsStatus(gpsError(err)),
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
   }
 
+  function requestDriverFix() {
+    if (!driverCanShare() || !navigator.geolocation || requestingFix || locationRequestPending) return;
+    requestingFix = true;
+    navigator.geolocation.getCurrentPosition(pos => {
+      requestingFix = false;
+      if (driverCanShare()) {
+        updateMyPosition(pos, false);
+        watchMovement();
+      }
+    }, error => {
+      requestingFix = false;
+      setGpsStatus(gpsError(error));
+    }, { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 });
+  }
+
+  window.addEventListener('goride:state-updated', () => {
+    const context = driverCanShare() ? currentAssignedRide()?.id || 'online' : null;
+    if (context !== shareContext) {
+      shareContext = context;
+      sentAt = -Infinity;
+      if (context) requestDriverFix();
+    }
+  });
+
   async function shareDriverLocation() {
-    if (!lastCoords || !driverCanShare()) return;
+    if (!lastCoords || !driverCanShare() || sending || performance.now() - sentAt < 4000) return;
+    sending = true;
+    sentAt = performance.now();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
     try {
-      const result = await GoRide.api('/api/locations', { method: 'POST', body: lastCoords });
+      const result = await GoRide.api('/api/locations', { method: 'POST', body: lastCoords, signal: controller.signal });
       setGpsStatus(result.shared ? 'Location shared with GoRide.' : result.reason);
-    } catch (error) {
-      setGpsStatus(error.message);
+    } catch {
+      setGpsStatus('Location update failed. Retrying with the next GPS reading.');
+    } finally {
+      clearTimeout(timer);
+      sending = false;
     }
   }
 
@@ -162,24 +195,13 @@
     const user = currentUser();
     if (!user || !window.L || !maps.length) return;
 
-    const now = Date.now();
-    const fresh = locations.filter(p =>
-      Number.isFinite(p.lat) && Number.isFinite(p.lng) && now - Number(p.updatedAt) < 120000
-    );
-
     maps.forEach(({ map, role }) => {
       (sharedMarkers[role] || []).forEach(marker => map.removeLayer(marker));
       sharedMarkers[role] = [];
       if (role !== user.role) return;
 
-      if (role === 'passenger') {
-        sharedMarkers[role] = fresh.map(person => L.marker([person.lat, person.lng], { icon: personIcon('driver') })
-          .bindPopup(person.isAssigned ? 'Your driver' : 'Available driver')
-          .addTo(map));
-      }
-
       if (ownMarkers[role]) map.removeLayer(ownMarkers[role]);
-      if (lastCoords) {
+      if (lastCoords && (role !== 'driver' || Date.now() - lastSampleTime < 45000)) {
         ownMarkers[role] = L.marker([lastCoords.lat, lastCoords.lng], { icon: personIcon(role) })
           .bindPopup('Your live location')
           .addTo(map);
@@ -187,16 +209,16 @@
       const assigned = currentAssignedRide();
       if (assigned?.pickupCoords) {
         sharedMarkers[role].push(L.marker([assigned.pickupCoords.lat, assigned.pickupCoords.lng], { icon: personIcon('passenger') })
-          .bindPopup('Passenger pickup: ' + String(assigned.pickup || 'Pickup location'))
+          .bindPopup(document.createTextNode('Passenger pickup: ' + String(assigned.pickup || 'Pickup location')))
           .addTo(map));
       }
       if (assigned?.destinationCoords) {
         sharedMarkers[role].push(L.marker([assigned.destinationCoords.lat, assigned.destinationCoords.lng])
-          .bindPopup('Destination: ' + String(assigned.destination || 'Destination'))
+          .bindPopup(document.createTextNode('Destination: ' + String(assigned.destination || 'Destination')))
           .addTo(map));
       }
     });
-    renderAssignedRoute(fresh);
+    renderAssignedRoute();
   }
 
   function routeStatus(message) {
@@ -230,8 +252,9 @@
     });
   }
 
-  function renderAssignedRoute(fresh) {
+  function renderAssignedRoute() {
     const user = currentUser();
+    if (user?.role !== 'driver') return;
     const ride = currentAssignedRide();
     if (!ride) {
       Object.keys(routes).forEach(key => delete routes[key]);
@@ -240,15 +263,14 @@
       return;
     }
     const pickup = ride.pickupCoords, destination = ride.destinationCoords;
-    const driver = user.role === 'driver' ? lastCoords : fresh.find(p => p.isAssigned);
+    const driver = Date.now() - lastSampleTime < 45000 ? lastCoords : null;
     if (!pickup || !destination) {
       routeStatus(!destination ? 'Destination could not be located. Please select a recognised destination name.' : 'Pickup GPS coordinates are missing. Enable GPS before booking.');
       return;
     }
     if (ride.status === 'in_progress') {
-      const liveDriver = user.role === 'driver' ? lastCoords : fresh.find(p => p.isAssigned);
-      if (!liveDriver) { routeStatus('Trip started. Waiting for the driver GPS update...'); return; }
-      requestRoadRoute(ride, liveDriver, destination, 'trip');
+      if (!driver) { clearRoute(); routeStatus('Trip started. Waiting for the driver GPS update...'); return; }
+      requestRoadRoute(ride, driver, destination, 'trip');
       drawRoute('trip', ride.id, '#16a34a', user.role);
       routeStatus('Green route: live driver location → passenger destination.');
       return;
@@ -259,7 +281,7 @@
       routeStatus('Green route: passenger pickup → destination. Driver has arrived.');
       return;
     }
-    if (!driver) { routeStatus('Ride accepted. Waiting for live driver GPS...'); return; }
+    if (!driver) { clearRoute(); routeStatus('Ride accepted. Waiting for live driver GPS...'); return; }
     requestRoadRoute(ride, driver, pickup, 'pickup');
     requestRoadRoute(ride, pickup, destination, 'destination');
     drawRoute('pickup', ride.id, '#1769e0', user.role);
@@ -302,7 +324,7 @@
     navigator.geolocation.getCurrentPosition(pos => {
       locationRequestPending = false;
       updateMyPosition(pos, true);
-      if (watchId === null) watchId = navigator.geolocation.watchPosition(nextPos => updateMyPosition(nextPos, false), err => setGpsStatus(gpsError(err)), { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
+      watchMovement();
     }, err => {
       locationRequestPending = false;
       if (!pickupManuallyEdited) setGpsStatus(gpsError(err) + ' Choose a suggested pickup or use the map.');
@@ -327,6 +349,14 @@
     const user = currentUser();
     if (!user) return;
     const lat = pos.coords.latitude, lng = pos.coords.longitude, accuracy = pos.coords.accuracy;
+    if (user.role === 'driver') {
+      if (!Number.isFinite(pos.timestamp) || pos.timestamp <= lastSampleTime || Date.now() - pos.timestamp > 10000) return;
+      if (driverCanShare() && accuracy > 100) {
+        setGpsStatus('GPS accuracy is low. Waiting for a more precise position.');
+        return;
+      }
+      lastSampleTime = pos.timestamp;
+    }
     lastCoords = { lat, lng, accuracy };
     window.gorideCurrentLocation = lastCoords;
     window.dispatchEvent(new CustomEvent('goride:location-updated', { detail: lastCoords }));
@@ -390,7 +420,6 @@
     document.querySelector(`.role-tab[data-view="${role}"]`)?.click();
     setTimeout(() => {
       maps.forEach(({ map }) => map.invalidateSize());
-      refreshLocations();
       if (role === 'passenger') {
         locateMe(false);
       } else if (role === 'driver') {
@@ -400,9 +429,10 @@
   });
 
   setInterval(() => {
-    if (currentUser()?.role === 'driver') shareDriverLocation();
-    refreshLocations();
-  }, 10000);
+    if (currentUser()?.role !== 'driver') return;
+    if (performance.now() - sentAt >= 10000) requestDriverFix();
+    renderAllMaps();
+  }, 12000);
 
   $("gorideLocate")?.addEventListener("click", () => locateMe(true));
   initMaps();

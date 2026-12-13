@@ -190,12 +190,12 @@ test("general state responses are scoped to the signed-in user's role and phone"
   assert.match(server, /const applications = isAdmin\s+\? await loadApplications\(\)\s+: await loadApplications\("where phone = \$1", \[user\.phone\]\)/);
 });
 test("automatic dispatch broadcasts each round to a small GIPM-ranked batch and supports opt-in fallback", () => {
-  assert.match(server, /async function dispatchNextOffer\(rideId\)/);
+  assert.match(server, /async function dispatchNextOffer\(rideId, refill = false\)/);
   assert.match(server, /DRIVER_OFFER_SECONDS = 20/);
   assert.match(server, /DRIVER_OFFER_BATCH_SIZE = 3/);
-  assert.match(server, /const batch = candidates\.slice\(0, DRIVER_OFFER_BATCH_SIZE\)/);
-  assert.match(server, /from unnest\(\$2::text\[\]\) as phone on conflict \(ride_id, driver_phone\) do nothing/);
-  assert.match(server, /const radiusKm = Math\.min\(matching\.MAX_CANDIDATE_KM, 4 \+ dispatchRound \* 4\)/);
+  assert.match(server, /const batch = band\.candidates\.slice\(0, DRIVER_OFFER_BATCH_SIZE - occupied\)/);
+  assert.match(server, /from unnest\(\$2::text\[\]\) as selected\(phone\)[\s\S]*?pending\.driver_phone = selected\.phone[\s\S]*?on conflict \(ride_id, driver_phone\) do nothing/);
+  assert.match(server, /matching\.dispatchBand\(ranked, 4 \+ round \* 4\)/);
   assert.match(server, /not exists \(select 1 from ride_offers prior where prior\.ride_id = \$1 and prior\.driver_phone = l\.phone\)/);
   assert.match(server, /pg_advisory_xact_lock\(hashtext\(\$1\)\)/);
   assert.match(server, /update ride_offers set status = 'expired'/);

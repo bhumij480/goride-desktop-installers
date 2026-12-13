@@ -34,14 +34,15 @@ function getSession() {
 
 function setSession(next) {
   session = next && next.user ? next : null;
+  if (!session) window.dispatchEvent(new Event("goride:signed-out"));
 }
 
-async function api(pathname, { method = "GET", body } = {}) {
+async function api(pathname, { method = "GET", body, signal } = {}) {
   const headers = {};
   if (body !== undefined) headers["Content-Type"] = "application/json";
 
   const response = await fetch(pathname, {
-    method,
+    method, signal,
     credentials: "same-origin",
     headers,
     body: body === undefined ? undefined : JSON.stringify(body)
@@ -62,17 +63,6 @@ async function api(pathname, { method = "GET", body } = {}) {
   return data;
 }
 
-function showRideEventPopup(title, message, kind = "info") {
-  const notice = document.createElement("div");
-  notice.className = "goride-cancellation-popup " + (kind === "success" ? "goride-ride-success" : "");
-  notice.setAttribute("role", "alertdialog");
-  notice.setAttribute("aria-live", "assertive");
-  notice.innerHTML = "<strong>" + escapeHTML(title) + "</strong><p>" + escapeHTML(message) + "</p><button type=\"button\">OK</button>";
-  document.body.appendChild(notice);
-  notice.querySelector("button").addEventListener("click", () => notice.remove());
-  setTimeout(() => notice.remove(), 12000);
-}
-
 let nextRefresh = 0;
 let lastApplied = 0;
 async function refresh() {
@@ -86,23 +76,14 @@ async function refresh() {
   if (state.serverTime) serverClockOffset = Date.parse(state.serverTime) - Date.now();
   if (state.user) setSession({ user: state.user });
   renderProfileButton();
-  const role = getSession()?.role || state.user?.role;
-  (state.rides || []).forEach(ride => {
-    const previous = previousRides.get(ride.id);
-    if (!previous || previous.status === ride.status) return;
-    if (ride.status === "cancelled") {
-      const event = (ride.chat || []).filter(item => item.kind === "cancellation").slice(-1)[0];
-      const sender = event?.sender || "Another participant";
-      const isRecipient = (role === "driver" && sender === "Passenger") || (role === "passenger" && sender === "Driver");
-      if (isRecipient) {
-        showRideEventPopup("Ride cancelled", sender + " cancelled ride " + ride.id + ".", "warning");
-      }
-    }
-    if (role === "passenger" && previous.status === "searching" && ride.status === "accepted") {
-      showRideEventPopup("Driver accepted your ride", (ride.driverName || "Your driver") + " accepted your ride request. Your driver is on the way to the pickup point.", "success");
-    }
-  });
   render();
+  window.dispatchEvent(new Event("goride:state-updated"));
+  if (window.GoRideAlerts) {
+    for (const ride of state.rides || []) {
+      const event = window.GoRideProgress.eventFor(previousRides.get(ride.id), ride, getSession(), Date.now() + serverClockOffset);
+      if (event) window.GoRideAlerts.notify(event);
+    }
+  }
 }
 
 async function bootstrap() {
@@ -507,9 +488,9 @@ $("driverVehicle").addEventListener("change",()=>{const v=document.querySelector
 async function renderDriverSuggestions(){
  const host=$("driverSuggestionContent");if(!host)return;
  if(getSession()?.role!=="driver"){host.innerHTML="<p>Sign in with a driver account to see area suggestions.</p>";return;}
- const rides=state.rides.filter(r=>r.status==="searching");let locs=[];
- try{locs=await api("/api/locations");}catch{}
- const drivers=locs.filter(x=>!x.isSelf);
+ const rides=state.rides.filter(r=>r.status==="searching" && r.offerExpiresAt);
+ let drivers=[];
+ if(rides.length)try{drivers=await api("/api/locations");}catch{}
  const groups=new Map();
  rides.forEach(r=>{const c=r.pickupCoords;const key=c?`${Number(c.lat).toFixed(2)}:${Number(c.lng).toFixed(2)}`:String(r.pickup||"Unknown").toLowerCase().trim();if(!groups.has(key))groups.set(key,{label:r.pickup||"Pickup area",count:0,coords:c||null});groups.get(key).count++;});
  const ranked=[...groups.values()].map(g=>{const nearby=g.coords?drivers.filter(d=>Math.hypot((d.lat-g.coords.lat)*111,(d.lng-g.coords.lng)*100)<=2.5).length:0;return {...g,nearby,score:g.count/(nearby+1)};}).sort((a,b)=>b.score-a.score||b.count-a.count);
@@ -994,6 +975,8 @@ function render() {
       passengerRide.innerHTML = `<div class="trip-head"><span class="trip-pulse" aria-hidden="true"></span><div><p class="eyebrow">Ride ${escapeHTML(passengerActive.id)} · ${escapeHTML(passengerActive.status.replace("_", " "))}</p><h3>${escapeHTML(statusText)}</h3></div></div>`
         + `<ol class="trip-steps" aria-label="Ride progress">${steps}</ol>`
         + driverBlock
+        + (["accepted", "in_progress"].includes(passengerActive.status)
+          ? `<div class="pickup-tracker"><div><strong id="trackStage">Waiting for driver GPS</strong><small id="trackEstimate"></small></div><button type="button" id="locateDriver" hidden>Show on map</button></div>` : "")
         + passengerPickup(passengerActive)
         + (times ? `<p class="fine-print">${times}</p>` : "")
         + `<div class="trip-actions">${broadenButton}
@@ -1226,5 +1209,8 @@ $("signOutBtn").addEventListener("click", async () => {
   }
 });
 
-bootstrap();
+// Register the map, location and trip listeners before the first session event,
+// even when the session endpoint responds before the remaining scripts load.
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", bootstrap, { once: true });
+else bootstrap();
 setInterval(()=>{if(getSession())refresh().catch(()=>{});},1500);

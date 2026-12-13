@@ -20,6 +20,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def exercise(browser, origin, width, height):
     errors, actions, visits = [], [], []
+    locations = []
     rider = dict(role="passenger", name="Test passenger", phone="9800000000")
     trip = dict(id="TRIP", passengerPhone=rider["phone"], driverName="Maya Rai",
                 pickup="Traffic Chowk", destination="Biratnagar Airport", vehicle="Car", fare=208,
@@ -42,7 +43,11 @@ def exercise(browser, origin, width, height):
         elif path == "/api/state":
             data = state
         elif path == "/api/locations":
-            data = []
+            if request.method == "POST":
+                locations.append(request.post_data_json)
+                data = {"shared": True}
+            else:
+                data = []
         elif path == "/api/rides/TRIP":
             body = request.post_data_json
             actions.append(body)
@@ -116,7 +121,19 @@ def exercise(browser, origin, width, height):
     trip.update(driverPhone=rider["phone"], passengerPhone="", passengerName="Test passenger")
     trip.pop("pickupPin")
     state["application"] = dict(status="approved", vehicle="Car", history=[])
-    page.reload()
+    page.clock.install()
+    page.add_init_script("""window.sample = { timestamp: Date.now(),
+        coords: { latitude: 26.451, longitude: 87.275, accuracy: 10 } };
+        Object.defineProperty(navigator, 'geolocation', { value: {
+          getCurrentPosition(next) { next(window.sample); },
+          watchPosition(next) { window.watchFix = next; return 1; }
+        }});
+    """)
+    def upload(request):
+        return request.url.endswith("/api/locations") and request.method == "POST"
+    with page.expect_request(upload):
+        page.reload()
+    page.wait_for_function("typeof window.watchFix === 'function'")
     expect(find("#activeRide .trip-preferences")).to_contain_text("Quiet ride")
     find("#startPin").fill("00")
     trip["chat"].append(dict(sender="Passenger", text="At the gate"))
@@ -128,6 +145,24 @@ def exercise(browser, origin, width, height):
     find("#advanceRide").click()
     expect(find("#advanceRide")).to_have_text("Complete trip")
     assert actions[-1] == {"action": "start", "pickupPin": "००४२"}
+    page.clock.fast_forward(13000)
+    page.evaluate("""watchFix({timestamp: Date.now() - 1000, coords: {...sample.coords, accuracy: 550}})""")
+    page.evaluate("GoRide.refresh()")
+    assert len(locations) == 1, "A stale or low-accuracy GPS reading was published"
+    with page.expect_request(upload):
+        page.evaluate("""() => {
+          sample.timestamp = Date.now();
+          sample.coords.latitude = 26.456;
+          watchFix(sample);
+        }""")
+    page.evaluate("GoRide.refresh()")
+    assert locations[-1]["lat"] == 26.456
+    trip.update(status="completed", rating=5)
+    page.evaluate("GoRide.refresh()")
+    page.clock.fast_forward(13000)
+    page.evaluate("watchFix({...sample, timestamp: Date.now()})")
+    page.evaluate("GoRide.refresh()")
+    assert len(locations) == 2, "Offline driver sent a post-trip location"
     assert not errors, errors
     page.close()
     print(f"PASS pickup, sharing, contact view, revocation and driver start at {width}x{height}")

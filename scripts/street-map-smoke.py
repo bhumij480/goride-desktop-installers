@@ -52,6 +52,7 @@ with sync_playwright() as playwright:
     for width, height in [(390, 844), (1440, 900)]:
         page = browser.new_page(viewport={"width": width, "height": height}, ignore_https_errors=True)
         rides = []
+        tracking = {"serverTime": 100000, "status": "accepted", "position": None}
         state["rides"] = []
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
@@ -63,6 +64,8 @@ with sync_playwright() as playwright:
                 data = {"user": user if not page.url.endswith("/auth.html") else None}
             elif path == "/api/state":
                 data = state
+            elif path == "/api/rides/LOCAL-1/tracking":
+                data = tracking
             elif path == "/api/rides" and route.request.method == "POST":
                 rides.append(route.request.post_data_json)
                 data = dict(rides[-1], id="LOCAL-1", fare=rides[-1]["expectedFare"],
@@ -78,6 +81,14 @@ with sync_playwright() as playwright:
         page.route("https://unpkg.com/maplibre-gl@4.7.1/dist/**", lambda route: route.fulfill(status=302,headers={"Location":origin+"/test-asset/"+route.request.url,"Access-Control-Allow-Origin":"*"}))
         page.route("https://tiles.openfreemap.org/**", lambda route: route.fulfill(status=302,headers={"Location":origin+"/test-asset/"+route.request.url,"Access-Control-Allow-Origin":"*"}))
         page.route(origin + "/api/**", fixture)
+        page.add_init_script("""window.alerts = [];
+            window.Notification = class {
+              static permission = 'default';
+              static async requestPermission() { return this.permission = 'granted'; }
+              constructor(title, options) { window.alerts.push(options.body); }
+            };
+            Object.defineProperty(navigator, 'serviceWorker', {value: undefined});
+        """)
         page.add_init_script("Object.defineProperty(navigator,'geolocation',{value:{getCurrentPosition:(ok,fail)=>fail({code:1})}})")
         page.goto(origin, wait_until="domcontentloaded", timeout=120000)
         page.wait_for_function("window.GoRideSheet && window.GoRide?.getSession()")
@@ -123,8 +134,65 @@ with sync_playwright() as playwright:
         expect(page.locator("#bookingForm button[type=submit]")).to_be_disabled()
         expect(page.locator("#passengerActiveRide")).to_contain_text("No one has accepted")
         expect(page.locator("#bookingPanel")).to_be_hidden()
+        assert page.evaluate("Notification.permission") == "default"
+        page.locator("#mapMenu").click()
+        page.locator("#rideAlerts").click()
+        expect(page.locator("#rideAlerts")).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("Escape")
+        page.locator("#map-bg").click(position={"x": 350, "y": 180}, force=True)
+        page.route("https://router.project-osrm.org/**", lambda route: route.fulfill(json={
+            "code": "Ok", "routes": [{"duration": 185, "distance": 1420,
+            "geometry": {"coordinates": [[87.271, 26.473], [87.266, 26.476], [87.26389, 26.48139]]}}]
+        }))
+        tracking["position"] = dict(lat=26.473, lng=87.271, updatedAt=99000)
+        state["rides"][0].update(status="accepted", driverName="Test Driver")
+        page.evaluate("GoRide.refresh()")
+        expect(page.locator("#trackEstimate")).to_have_text("About 4 min · 1.4 km by road")
+        marker = page.locator(".goride-live-driver")
+        expect(marker).to_be_visible()
+        page.locator("#locateDriver").click()
+        page.wait_for_timeout(350)
+        capture("live")
+        page.wait_for_function("""() => {
+            const rect = document.querySelector('.goride-live-driver').getBoundingClientRect();
+            const sheet = document.getElementById('rideSheet').getBoundingClientRect();
+            return rect.top >= 70 && rect.right <= innerWidth && (rect.bottom <= sheet.top || rect.left >= sheet.right);
+        }""", timeout=4000)
+        tracking["position"] = dict(lat=26.481, lng=87.264, updatedAt=99000)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator("#trackStage")).to_have_text("Driver near pickup")
+        page.evaluate("GoRide.refresh()")
+        assert page.evaluate("alerts.filter(t => t.includes('near the pickup')).length") == 1
+        tracking["position"]["updatedAt"] = 55000
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(marker).to_have_count(0)
+        expect(page.locator("#trackStage")).to_have_text("Waiting for driver GPS")
+        assert not page.evaluate("GoRideMap.hasRoute()")
+        tracking.update(status="arrived", position=dict(lat=26.481, lng=87.264, updatedAt=99000))
+        state["rides"][0].update(status="arrived")
+        page.evaluate("GoRide.refresh()")
+        expect(page.locator(".ride-notice")).to_contain_text("has arrived")
+        expect(marker).to_be_visible()
+        expect(page.locator("#trackEstimate")).to_have_count(0)
+        tracking.update(status="in_progress", position=dict(lat=26.473, lng=87.271, updatedAt=99500))
+        page.route("https://router.project-osrm.org/**", lambda route: route.abort())
+        state["rides"][0].update(status="in_progress")
+        page.evaluate("GoRide.refresh()")
+        expect(page.locator("#trackStage")).to_have_text("To your destination")
+        expect(page.locator("#trackEstimate")).to_contain_text("direct · No road ETA")
+        expect(marker).to_be_visible()
         state["rides"][0].update(status="completed", rating=5)
         page.evaluate("GoRide.refresh()")
+        expect(marker).to_have_count(0)
+        assert page.evaluate("alerts.length") == 5
+        assert page.evaluate("alerts.every(t => !t.includes('Test Driver') && !t.includes('Airport'))")
+        page.locator("#mapMenu").click()
+        page.locator("#rideAlerts").click()
+        expect(page.locator("#rideAlerts")).to_have_attribute("aria-pressed", "false")
+        page.evaluate("GoRideAlerts.notify('offer')")
+        expect(page.locator(".ride-notice")).to_contain_text("New ride request")
+        assert page.evaluate("alerts.length") == 5
+        page.locator("#mapMenu").click()
         page.locator("[data-repeat=reverse]").click()
         expect(page.locator("#pickup")).to_have_value("Arniko College")
         expect(page.locator("#destination")).to_have_value("Biratnagar Airport")

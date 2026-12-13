@@ -474,6 +474,14 @@ input.switch:checked::after { transform: translateX(18px); }
 .trip-avatar { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 50%; background: var(--gr-ink); color: #fff; font-size: var(--gr-text-sm); font-weight: 700; }
 .trip-driver strong { display: block; font-size: var(--gr-text-md); }
 .trip-driver small { display: block; color: var(--gr-muted); font-variant-numeric: tabular-nums; }
+.pickup-tracker { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding: 10px 12px; color: var(--gr-ink); background: var(--gr-surface-2); border-radius: var(--gr-radius); }
+.pickup-tracker strong, .pickup-tracker small { display: block; font-size: 13px; line-height: 1.5; }
+.pickup-tracker small { color: var(--gr-muted); font-variant-numeric: tabular-nums; }
+.pickup-tracker button { flex: none; min-height: 44px; padding: 0 10px; color: white; background: var(--gr-ink); border: 0; border-radius: 12px; font: inherit; font-size: 12px; font-weight: 700; }
+.goride-live-driver { display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; border: 3px solid white; color: white; background: #0f1b2d; box-shadow: 0 2px 10px #0f1b2d40, 0 0 0 6px #0f1b2d1c; z-index: 2; }
+.goride-live-driver .icon { width: 22px; height: 22px; }
+.ride-notice { position: fixed; top: max(82px, calc(env(safe-area-inset-top) + 76px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(360px, 90vw); z-index: 1100; padding: 10px 16px; border-radius: 14px; background: #0f1b2d; color: white; font-size: 14px; font-weight: 600; line-height: 1.45; text-align: center; box-shadow: var(--gr-shadow); pointer-events: none; }
+.ride-notice:empty { padding: 0; }
 .trip-fare { margin: var(--gr-space-3) 0 0; color: var(--gr-ink-2); font-size: var(--gr-text-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
 .trip-actions { display: flex; flex-wrap: wrap; gap: var(--gr-space-2); margin-top: var(--gr-space-3); }
 .trip-actions .secondary-btn { flex: 1 1 140px; }
@@ -553,6 +561,7 @@ input.switch:checked::after { transform: translateX(18px); }
 }
 @media (max-width: 899px) and (max-height: 700px) {
   .ride-sheet { max-height: 70%; }
+  .ride-sheet[data-state="idle"]:has(.pickup-tracker) { max-height: min(60%, max(220px, 100% - 310px)); }
 }
 
 /* help launcher sits with the map controls on the map screen */

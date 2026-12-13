@@ -49,3 +49,10 @@ test("offer expiry is sent only to the driver it was offered to", () => {
   assert.match(server, /offerExpiresAt: row\.offer_expires_at \? row\.offer_expires_at\.toISOString\(\) : null/);
   assert.match(server, /serverTime: new Date\(\)\.toISOString\(\)/);
 });
+
+test("a passenger can become a driver applicant on the same account, never an admin", () => {
+  assert.match(server, /route\("POST", "\/api\/account\/become-driver", async \(\{ user, authUser \}\) =>/);
+  assert.match(server, /if \(user\.role !== "passenger"\) throw new HttpError\(403, "Only passenger accounts can apply to drive\."\)/);
+  assert.match(server, /if \(authUser\?\.emailVerified !== true\) throw new HttpError\(403/);
+  assert.match(server, /update users set role = 'driver' where id = \$1 and role = 'passenger' returning name, phone, role/);
+});

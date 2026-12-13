@@ -289,11 +289,11 @@
     }
     if (!window.GoRide?.getSession()) { location.href = '/auth.html'; return; }
     modeTarget = target;
-    $('modePopoverTitle').textContent = target === 'driver' ? 'Driver mode needs a driver account' : 'Passenger mode needs a passenger account';
+    $('modePopoverTitle').textContent = target === 'driver' ? 'Drive with GoRiDE' : 'Passenger mode needs a passenger account';
     $('modePopoverText').textContent = target === 'driver'
-      ? "You're signed in as a passenger. Create a driver account to apply; GoRide reviews every driver before they can go online."
+      ? 'Apply with this same account. GoRiDE reviews your licence and vehicle before you can go online, and you can still book rides.'
       : "You're signed in as a driver. Use a passenger account to book rides.";
-    $('modePopoverGo').textContent = target === 'driver' ? 'Create a driver account' : 'Create a passenger account';
+    $('modePopoverGo').textContent = target === 'driver' ? 'Apply to drive' : 'Create a passenger account';
     modeSwitch.classList.remove('nudge');
     void modeSwitch.offsetWidth;
     modeSwitch.classList.add('nudge');
@@ -304,6 +304,18 @@
   $('modePopoverGo')?.addEventListener('click', async () => {
     const go = $('modePopoverGo');
     go.disabled = true;
+    if (modeTarget === 'driver') {
+      // Same account becomes a driver applicant, then the application form opens.
+      // (Signing out and back in with the same email used to reopen the passenger account: a loop.)
+      try {
+        await window.GoRide.api('/api/account/become-driver', { method: 'POST', body: {} });
+        location.replace('/?apply=driver');
+      } catch (error) {
+        go.disabled = false;
+        $('modePopoverText').textContent = error.message || 'Could not start your driver application. Please try again.';
+      }
+      return;
+    }
     try {
       // Sign out first, otherwise the sign-in page sends a signed-in user straight back.
       const response = await fetch('/api/auth/neon/sign-out', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' });
@@ -317,6 +329,17 @@
   modePopover?.addEventListener('click', event => event.stopPropagation());
   document.addEventListener('click', () => { if (modePopover && !modePopover.hidden) modePopover.hidden = true; });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') closeModePopover(); });
+  // Arriving from "Apply to drive": open the driver dashboard and the application form.
+  if (new URLSearchParams(location.search).get('apply') === 'driver') {
+    window.addEventListener('goride:authenticated', event => {
+      if (event.detail?.role !== 'driver') return;
+      history.replaceState(null, '', location.pathname);
+      setTimeout(() => {
+        document.querySelector('.role-tab[data-view="driver"]')?.click();
+        $('driverApply')?.click();
+      }, 700);
+    });
+  }
   ['passengerView', 'driverView'].forEach(id => {
     const view = $(id);
     if (view) new MutationObserver(syncMode).observe(view, { attributes: true, attributeFilter: ['class'] });

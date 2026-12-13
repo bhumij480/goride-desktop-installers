@@ -43,7 +43,7 @@ const types = {
   ".ico": "image/x-icon"
 };
 
-const FARE_BY_VEHICLE = { Bike: 110, "Auto / E-rickshaw": 140, Auto: 140, Car: 300 };
+const pricing = require("./public/ride-pricing");
 const APPLICATION_STATUSES = ["pending", "under_review", "action_required", "approved", "rejected", "suspended"];
 const REVIEW_STATUSES = ["under_review", "approved", "rejected", "action_required", "suspended"];
 const REASON_REQUIRED = ["action_required", "rejected", "suspended"];
@@ -179,9 +179,13 @@ function mapRide(row, viewer = {}) {
     startedAt: row.started_at ? row.started_at.toISOString() : null,
     updatedAt: row.updated_at ? row.updated_at.toISOString() : row.created_at.toISOString(),
     requestedFemaleDriver: Boolean(row.requested_female_driver),
+    hasLiveOffer: isPassenger && row.status === "searching" && row.has_live_offer === true,
     pickupCoords: row.pickup_lat != null && row.pickup_lng != null ? { lat: Number(row.pickup_lat), lng: Number(row.pickup_lng) } : null,
     destinationCoords: row.destination_lat != null && row.destination_lng != null ? { lat: Number(row.destination_lat), lng: Number(row.destination_lng) } : null,
-    chat: Array.isArray(row.chat) ? row.chat : [],
+    // Offered drivers only see the trip details. Never expose sender phone
+    // numbers from older chat rows to another participant.
+    chat: (isPassenger || isAssignedDriver || isAdmin) && Array.isArray(row.chat)
+      ? row.chat.map(({ sender, text, at, kind }) => ({ sender, text, at, kind })) : [],
     rating: row.rating == null ? null : Number(row.rating),
     // Keep contact numbers private; a driver only receives their own assignment number.
     passengerPhone: isAdmin || isPassenger ? row.passenger_phone || "" : "",
@@ -915,6 +919,19 @@ route("PATCH", "/api/profile", async ({ user, body }) => {
   return { user: { name: row.name, phone: row.phone, role: row.role, avatar: row.avatar || null } };
 });
 
+// Booking has already committed. A failed offer must not look like a failed
+// booking to the rider. The next state poll can safely retry under the ride lock.
+async function tryDispatch(id) {
+  try {
+    await dispatchNextOffer(id);
+  } catch (error) {
+    console.error("Ride dispatch deferred", id, error.code || error.name);
+  }
+}
+
+const liveOfferSql = `exists (select 1 from ride_offers o where o.ride_id = r.id
+  and o.status = 'offered' and o.expires_at > now()) as has_live_offer`;
+
 route("GET", "/api/state", async ({ user }) => {
   const isAdmin = user.role === "admin";
   const isDriver = user.role === "driver";
@@ -925,13 +942,21 @@ route("GET", "/api/state", async ({ user }) => {
 
   // Any active client poll can advance expired offers, so dispatch continues even
   // when the previously selected driver closes the app.
-  const openRideIds = await db.query("select id from rides where status = 'searching' order by created_at asc limit 25");
-  for (const item of openRideIds.rows) await dispatchNextOffer(item.id);
+  // Rotate searches by last dispatch. Never let the oldest 25 searches (or
+  // legacy rides without pickup coordinates) permanently block new requests.
+  const openRideIds = await db.query(
+    `select id from rides r where status = 'searching'
+        and pickup_lat is not null and pickup_lng is not null
+        and not exists (select 1 from ride_offers o where o.ride_id = r.id
+                         and o.status = 'offered' and o.expires_at > now())
+      order by updated_at asc, id limit 25`
+  );
+  for (const item of openRideIds.rows) await tryDispatch(item.id);
 
   let rides = [];
   if (isAdmin) {
     const result = await db.query(
-      `select r.*, pu.name as passenger_name, du.name as driver_name
+      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}
          from rides r
          left join lateral (select name from users where phone = r.passenger_phone order by (role = 'passenger') desc limit 1) pu on true
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
@@ -943,7 +968,7 @@ route("GET", "/api/state", async ({ user }) => {
     const approved = await approvedDriver(user.phone);
     const showRequests = online && approved;
     const result = await db.query(
-      `select r.*, pu.name as passenger_name, du.name as driver_name, mine.expires_at as offer_expires_at
+      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}, mine.expires_at as offer_expires_at
          from rides r
          left join lateral (select name from users where phone = r.passenger_phone order by (role = 'passenger') desc limit 1) pu on true
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
@@ -961,7 +986,7 @@ route("GET", "/api/state", async ({ user }) => {
     rides = result.rows.map(row => mapRide(row, user));
   } else {
     const result = await db.query(
-      `select r.*, du.name as driver_name
+      `select r.*, du.name as driver_name, ${liveOfferSql}
          from rides r
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
         where r.passenger_phone = $1
@@ -1031,30 +1056,45 @@ route("POST", "/api/rides", async ({ user, authUser, body }) => {
 
   const vehicle = clean(body.vehicle, 30) || "Bike";
   const payment = clean(body.payment, 30) || "Cash";
-  let fare = FARE_BY_VEHICLE[vehicle] ?? 140;
-  const pickupLat = Number(body?.pickupCoords?.lat);
-  const pickupLng = Number(body?.pickupCoords?.lng);
-  const destinationLat = Number(body?.destinationCoords?.lat);
-  const destinationLng = Number(body?.destinationCoords?.lng);
-  if (Number.isFinite(pickupLat) && Number.isFinite(pickupLng) && Number.isFinite(destinationLat) && Number.isFinite(destinationLng)) {
-    const earthRadiusKm = 6371;
-    const toRad = value => (value * Math.PI) / 180;
-    const dLat = toRad(destinationLat - pickupLat);
-    const dLng = toRad(destinationLng - pickupLng);
-    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(pickupLat)) * Math.cos(toRad(destinationLat)) * Math.sin(dLng / 2) ** 2;
-    const km = earthRadiusKm * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    const base = { Bike: 50, "Auto / E-rickshaw": 70, Auto: 70, Car: 120 }[vehicle] ?? 70;
-    const perKm = { Bike: 12, "Auto / E-rickshaw": 16, Auto: 16, Car: 28 }[vehicle] ?? 16;
-    fare = Math.max(base, Math.round(base + perKm * km));
+  const { pickupCoords, destinationCoords, expectedFare } = body;
+  if (!pricing.isPin(pickupCoords) || !pricing.isPin(destinationCoords)) {
+    throw new HttpError(400, "Choose both stops from suggestions or pin them on the map.");
+  }
+  const quote = pricing.quote(vehicle, pickupCoords, destinationCoords);
+  if (!quote) throw new HttpError(400, "Choose different stops and a supported ride type.");
+  if (expectedFare !== undefined && expectedFare !== quote.fare) {
+    throw new HttpError(409, "The fare has changed. Reload and review the new price before requesting.");
   }
 
-  const result = await db.query(
-        `insert into rides (id, passenger_phone, pickup, destination, vehicle, payment, fare, status, requested_female_driver, pickup_lat, pickup_lng, destination_lat, destination_lng)
-      values ($1, $2, $3, $4, $5, $6, $7, 'searching', $8, $9, $10, $11, $12) returning *`,
-    [newId("R"), user.phone, pickup, destination, vehicle, payment, fare, Boolean(body.requestedFemaleDriver), Number.isFinite(Number(body.pickupCoords?.lat)) ? Number(body.pickupCoords.lat) : null, Number.isFinite(Number(body.pickupCoords?.lng)) ? Number(body.pickupCoords.lng) : null, Number.isFinite(Number(body.destinationCoords?.lat)) ? Number(body.destinationCoords.lat) : null, Number.isFinite(Number(body.destinationCoords?.lng)) ? Number(body.destinationCoords.lng) : null]
-  );
-  await dispatchNextOffer(result.rows[0].id);
-  return mapRide(result.rows[0], user);
+  const note = clean(body.pickupNote, 120);
+  const chat = note ? [{ kind: "pickup_note", sender: "Pickup instructions", text: note, at: new Date().toISOString() }] : [];
+  const ride = await db.withClient(async client => {
+    await client.query("begin");
+    try {
+      // Serialize bookings for one passenger across tabs and server instances.
+      await client.query("select pg_advisory_xact_lock(hashtext($1))", ["booking:" + user.phone]);
+      const existing = await client.query(
+        `select 1 from rides where passenger_phone = $1
+           and status in ('searching', 'accepted', 'arrived', 'in_progress') limit 1`,
+        [user.phone]
+      );
+      if (existing.rowCount) throw new HttpError(409, "You already have a ride. Check its progress before booking again.");
+      const result = await client.query(
+        `insert into rides (id, passenger_phone, pickup, destination, vehicle, payment, fare, status,
+                            requested_female_driver, pickup_lat, pickup_lng, destination_lat, destination_lng, chat)
+         values ($1, $2, $3, $4, $5, $6, $7, 'searching', $8, $9, $10, $11, $12, $13::jsonb) returning *`,
+        [newId("R"), user.phone, pickup, destination, vehicle, payment, quote.fare, Boolean(body.requestedFemaleDriver),
+          pickupCoords.lat, pickupCoords.lng, destinationCoords.lat, destinationCoords.lng, JSON.stringify(chat)]
+      );
+      await client.query("commit");
+      return result.rows[0];
+    } catch (error) {
+      await client.query("rollback");
+      throw error;
+    }
+  });
+  await tryDispatch(ride.id);
+  return mapRide(ride, user);
 });
 
 route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
@@ -1072,7 +1112,7 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
     }
     const message = clean(body.message, 300);
     if (!message) throw new HttpError(400, "Enter a message.");
-    const item = { sender: user.role === "driver" ? "Driver" : "Passenger", senderPhone: user.phone, text: message, at: new Date().toISOString() };
+    const item = { sender: isPassenger ? "Passenger" : "Driver", text: message, at: new Date().toISOString() };
     const saved = await db.query("update rides set chat = coalesce(chat, '[]'::jsonb) || $2::jsonb where id = $1 returning *", [ride.id, JSON.stringify([item])]);
     return mapRide(saved.rows[0], user);
   }
@@ -1204,8 +1244,7 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
     if (ride.status !== "in_progress" || ride.driver_phone !== user.phone) {
       throw new HttpError(409, "Start the trip before completing it.");
     }
-    const commission = Math.round(ride.fare * 0.1);
-    const earning = ride.fare - commission;
+    const { commission, earning } = pricing.splitFare(ride.fare);
     const updated = await db.query(
       `update rides
           set status = 'completed', commission = $2, driver_earning = $3, completed_at = now()
@@ -1236,7 +1275,6 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
     if (!allowedStatuses.includes(ride.status)) throw new HttpError(409, "This ride can no longer be cancelled.");
     const cancellationEvent = {
       sender: isPassenger ? "Passenger" : "Driver",
-      senderPhone: user.phone,
       text: isPassenger ? "Ride cancelled by passenger." : "Ride cancelled by driver.",
       at: new Date().toISOString(),
       kind: "cancellation"

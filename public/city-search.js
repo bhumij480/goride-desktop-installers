@@ -131,12 +131,15 @@
     }).slice(0, 8);
   }
 
+  const localMatches = term => places.filter(place => [place.name, ...place.aliases]
+    .some(name => name.toLowerCase().includes(term.toLowerCase())));
+  window.gorideLocalMatches = localMatches;
+
   // remote = false shows local matches only (used on focus, so clicking the box sends no request).
   function search(remote = true) {
     setActiveChip();
     const term = query.value.trim();
-    const lower = term.toLowerCase();
-    const matches = places.filter(place => [place.name,...place.aliases].some(name => name.toLowerCase().includes(lower)));
+    const matches = localMatches(term);
     clearTimeout(textTimer);
     if (term.length < 3 || remote === false) {
       if (remote === false && term.length >= 3) { renderResults(matches, ''); return; }
@@ -250,12 +253,7 @@
     if (event.key === 'Escape') clearResults();
   });
   get('cityRide').onclick = () => {
-    const destination = get('destination');
-    destination.value = selected.name;
-    destination.dispatchEvent(new Event('input',{bubbles:true}));
-    window.gorideDestinationCoordinates = {lat:selected.lat,lng:selected.lng};
-    updateFare();
-    window.dispatchEvent(new Event('goride:route-preview'));
+    window.GoRide.setStop('destination', selected);
     get('pickup').focus();
   };
 })();

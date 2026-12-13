@@ -46,56 +46,67 @@
     box.setAttribute("aria-live", "polite");
     destination.closest(".input-wrap")?.insertAdjacentElement("afterend", box);
 
-    const render = (label, list) => {
-      if (!list.length) {
-        box.innerHTML = `<p class="fine-print">No known GoRide place matches “${esc(label)}”. Keep typing or use a landmark name.</p>`;
-        return;
-      }
-      box.innerHTML =
-        `<p class="fine-print">Known places for “${esc(label)}”</p>` +
-        chips(list.slice(0, 4).map(place => `<button type="button" class="suggestion-chip" data-place="${esc(place.name)}">${esc(place.name)}${place.kind === "landmark" ? " · landmark" : ""}</button>`), "No matches.");
-      box.querySelectorAll("[data-place]").forEach(button => {
-        button.addEventListener("click", () => {
-          destination.value = button.dataset.place;
-          destination.dispatchEvent(new Event("input", { bubbles: true }));
-          box.innerHTML = "";
-          updateEta();
-        });
-      });
-    };
-
-    const lookup = debounce(async () => {
-      const query = destination.value.trim();
-      // A place picked from search or the map already has exact coordinates; no name match is needed.
-      if (query.length < 3 || window.gorideDestinationCoordinates) { box.innerHTML = ""; return; }
+    // One suggestion tray for the two inputs. A delayed answer must never
+    // replace a newer query or move a stop the rider already picked.
+    let revision = 0;
+    const lookup = debounce(async (input, query, version) => {
+      const selected = () => input === pickup ? window.goridePickupCoordinates : window.gorideDestinationCoordinates;
+      if (version !== revision || selected()) return;
+      const places = new Map();
+      const add = place => {
+        const key = place.name.toLowerCase();
+        if (window.GoRidePricing.isPin(place) && !places.has(key)) places.set(key, place);
+      };
+      (window.gorideLocalMatches?.(query) || []).forEach(add);
       try {
         const data = await api("/api/places/suggest?q=" + encodeURIComponent(query));
-        render(query, data.places || []);
-      } catch (error) {
-        box.innerHTML = `<p class="fine-print">${esc(error.message)}</p>`;
+        (data.places || []).forEach(add);
+      } catch {
+        // The built-in landmarks and map picker still work without the API.
       }
+      if (version !== revision || selected() || input.value.trim() !== query) return;
+      const list = [...places.values()].slice(0, 4);
+      const label = input === pickup ? "pickup" : "destination";
+      box.innerHTML = chips(list.map((place, index) =>
+        `<button type="button" class="suggestion-chip" data-stop="${index}">${esc(place.name)}${place.area && place.name !== place.area ? " · " + esc(place.area) : ""}</button>`
+      ), "No matching " + label + ". Use the map pin to choose this stop.");
+      box.querySelectorAll("[data-stop]").forEach(button => {
+        button.addEventListener("click", () => {
+          GoRide.setStop(input.id, list[Number(button.dataset.stop)]);
+          const next = input === pickup && !window.gorideDestinationCoordinates ? destination : input;
+          next.focus({ preventScroll: true });
+        });
+      });
     });
-    destination.addEventListener("input", lookup);
+    for (const input of [pickup, destination]) {
+      const suggest = () => {
+        revision++;
+        box.replaceChildren();
+        const query = input.value.trim();
+        if (query.length >= 3) lookup(input, query, revision);
+      };
+      input.addEventListener("input", suggest);
+      input.addEventListener("focus", suggest);
+    }
   }
 
-  /* ----------------------------------------------------- passenger: ETA line */
-
+  // Fall back to the existing travel-time model only if road routing is unavailable.
   async function updateEta() {
-    const line = $("etaEstimate");
-    const pickup = $("pickup")?.value.trim();
-    const destination = $("destination")?.value.trim();
-    if (!line || !pickup || !destination) return;
-    line.textContent = "Estimating arrival…";
+    const line = $("routeSummary");
+    const from = window.goridePickupCoordinates;
+    const to = window.gorideDestinationCoordinates;
+    const distanceKm = GoRide.distanceKm(from, to);
+    const vehicle = $("vehicleType").value;
+    if (!line || !distanceKm || window.gorideRoute) return;
+    const current = () => from === window.goridePickupCoordinates && to === window.gorideDestinationCoordinates &&
+      vehicle === $("vehicleType").value && !window.gorideRoute;
     try {
-      const data = await api("/api/eta", {
-        method: "POST",
-        body: { pickup, destination, vehicle: $("vehicleType")?.value || "Bike" }
-      });
-      line.textContent = data.minutes
-        ? `≈ ${data.minutes} min · ${data.distanceKm} km · ${Math.round((data.confidence || 0) * 100)}% confidence${data.model?.samples ? "" : " (default speeds)"}`
-        : "Add a recognised pickup and destination to estimate arrival.";
-    } catch (error) {
-      line.textContent = error.message;
+      const data = await api("/api/eta", { method: "POST", body: { distanceKm, vehicle } });
+      if (current()) line.textContent = data.minutes
+        ? `About ${data.minutes} min in transit · Road route unavailable`
+        : "Both pins are set. Road time is unavailable.";
+    } catch {
+      if (current()) line.textContent = "Both pins are set. Road time is unavailable.";
     }
   }
 
@@ -124,13 +135,14 @@
       try {
         const data = await api("/api/assistant/booking", { method: "POST", body: { question } });
         const draft = data.draft || {};
-        if (draft.pickup?.name) $("pickup").value = draft.pickup.name;
-        if (draft.destination?.name) $("destination").value = draft.destination.name;
+        if (draft.pickup?.name) GoRide.setStop("pickup", draft.pickup, false);
+        if (draft.destination?.name) GoRide.setStop("destination", draft.destination, false);
         if (draft.vehicle) $("vehicleType").value = draft.vehicle === "Auto / E-rickshaw" ? "Auto" : draft.vehicle;
         if (draft.payment === "Digital") $("paymentMethod").value = "Digital payment";
         else if (draft.payment) $("paymentMethod").value = "Cash";
-        reply.textContent = data.reply + (data.replySource === "local_model" ? " (small local model)" : " (rules)");
-        updateEta();
+        reply.textContent = data.reply;
+        $("vehicleType").dispatchEvent(new Event("change"));
+        window.dispatchEvent(new Event("goride:route-preview"));
       } catch (error) {
         reply.textContent = error.message;
       } finally {
@@ -407,19 +419,13 @@
   function mountPassenger() {
     initPickupAssistant();
     initBookingAssistant();
-    const estimate = document.querySelector(".estimate");
-    if (estimate && !$("etaEstimate")) {
-      const line = document.createElement("small");
-      line.id = "etaEstimate";
-      line.className = "fine-print eta-line";
-      line.textContent = "Add a destination to estimate arrival.";
-      estimate.insertAdjacentElement("afterend", line);
-    }
-    ["destination", "vehicleType", "pickup"].forEach(id => {
-      $(id)?.addEventListener("change", updateEta);
-    });
-    $("destination")?.addEventListener("blur", updateEta);
   }
+
+  window.addEventListener("goride:route-unavailable", updateEta);
+  window.addEventListener("goride:route-preview", () => {
+    if (!window.GoRideMap) updateEta();
+  });
+  $("vehicleType")?.addEventListener("change", updateEta);
 
   function mount() {
     const current = role();

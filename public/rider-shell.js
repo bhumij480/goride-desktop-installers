@@ -126,20 +126,9 @@
     if (paymentSelect) payRadios.forEach(radio => { radio.checked = radio.value === paymentSelect.value; });
     if (window.GoRide?.estimateFare) {
       document.querySelectorAll('[data-fare-for]').forEach(node => {
-        node.textContent = money(window.GoRide.estimateFare(node.dataset.fareFor));
+        const amount = window.GoRide.estimateFare(node.dataset.fareFor);
+        node.textContent = amount == null ? '—' : money(amount);
       });
-    }
-    // Arrival line: use the road route once the map has one for these exact pins.
-    const eta = $('etaEstimate');
-    const route = window.gorideRoute;
-    if (eta) {
-      if (route && route.from === window.goridePickupCoordinates && route.to === window.gorideDestinationCoordinates) {
-        eta.textContent = `About ${Math.max(1, route.mins)} min · ${route.km.toFixed(1)} km by road`;
-      } else if (!$('destination')?.value.trim()) {
-        eta.textContent = 'Add a destination to estimate arrival.';
-      } else if (/^Add a destination/.test(eta.textContent)) {
-        eta.textContent = 'Set the pickup and destination on the map for a road estimate.';
-      }
     }
     const meta = $('tripMeta');
     if (meta && vehicleSelect && paymentSelect) {
@@ -162,20 +151,21 @@
   vehicleSelect?.addEventListener('change', syncControls);
   window.addEventListener('goride:fare-updated', syncControls);
   window.addEventListener('goride:location-updated', syncControls);
-  // The booking assistant sets the selects directly without an event; catch up while the form is open.
-  setInterval(() => { if (state === 'booking') syncControls(); }, 800);
 
   // After a successful request, show the live trip card instead of the form.
   const status = $('rideStatus');
-  const submit = booking.querySelector('button[type="submit"]');
   if (status) new MutationObserver(() => {
     if (status.classList.contains('success') && state === 'booking') {
-      setTimeout(() => { place.hidden = true; setState('idle'); }, 1400);
+      setTimeout(() => {
+        if (state === 'booking' && status.classList.contains('success') && trip && !trip.hidden) {
+          place.hidden = true;
+          setState('idle');
+        }
+      }, 1000);
     }
   }).observe(status, { attributes: true, attributeFilter: ['class'] });
   const originalOpenBooking = openBooking;
   openBooking = () => {
-    if (submit && !submit.disabled && /Request sent/.test(submit.textContent)) submit.textContent = 'Confirm ride';
     if (status && status.classList.contains('success')) { status.className = 'status-box'; status.textContent = ''; }
     originalOpenBooking();
     syncControls();
@@ -204,7 +194,11 @@
     if (here && window.GoRide?.distanceKm) {
       const km = window.GoRide.distanceKm(here, spot);
       const bike = window.GoRide.estimateFare('Bike', here, spot);
-      meta.replaceChildren(`${km.toFixed(1)} km from you · Bike from `, Object.assign(document.createElement('b'), { textContent: money(bike) }));
+      if (bike == null) {
+        meta.textContent = 'Choose a pickup different from this destination.';
+        return;
+      }
+      meta.replaceChildren(`${km.toFixed(1)} km direct · Bike `, Object.assign(document.createElement('b'), { textContent: money(bike) }));
     } else {
       meta.textContent = "Choose your pickup next. You'll see the fare before you confirm.";
     }

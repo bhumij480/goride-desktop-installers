@@ -21,6 +21,8 @@
   /* ------------------------------------------------------- address lookup */
   const cache = new Map();
   let lastLookupAt = 0;
+  const cache = new Map();
+  let lastLookupAt = 0;
   async function reverseGeocode(lat, lng) {
     const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
     if (cache.has(key)) return cache.get(key);
@@ -29,44 +31,45 @@
     lastLookupAt = Date.now();
     const fallback = { name: 'Nearby place unavailable', area: 'Biratnagar' };
     try {
-      const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat}&lon=${lng}`, { headers: { Accept: 'application/json' } });
+      const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&lat=${lat}&lon=${lng}`;
+      const response = await fetch(url, { headers: { Accept: 'application/json' } });
       if (!response.ok) return fallback;
-      const data = await response.json();
-      const a = data.address || {};
+      const data = await response.json(), a = data.address || {};
+      const city = a.city || a.town || a.municipality || a.county || 'Biratnagar';
+      const locality = a.neighbourhood || a.suburb || a.quarter || a.village || a.residential || '';
       const road = a.road || a.pedestrian || a.residential || a.footway || '';
-      const area = a.neighbourhood || a.suburb || a.quarter || a.village || a.town || a.city || 'Biratnagar';
-      let landmark = '';
-      try {
-        const query = '[out:json][timeout:8];(node(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];way(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];relation(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];);out center tags;';
-        const poiResponse = await fetch('https://overpass-api.de/api/interpreter', {
-          method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-          body: 'data=' + encodeURIComponent(query), signal: AbortSignal.timeout(9000)
-        });
-        if (poiResponse.ok) {
-          const result = await poiResponse.json();
-          const candidates = (result.elements || []).map(item => {
-            const p = item.tags || {}, point = item.center || item;
-            if (!p.name || !Number.isFinite(point.lat) || !Number.isFinite(point.lon)) return null;
-            const dLat = (point.lat-lat)*111320, dLng = (point.lon-lng)*111320*Math.cos(lat*Math.PI/180);
-            const distance = Math.hypot(dLat,dLng), kind = p.amenity || p.shop || p.tourism || p.leisure || p.historic || p.public_transport || '';
-            const priority = /hospital|school|university|college|market|place_of_worship|temple|bus_station|railway_station|mall|supermarket|hotel|park|museum|library/.test(kind) ? 0 : 1;
-            return { name:p.name, distance, priority };
-          }).filter(Boolean).sort((x,y)=>x.priority-y.priority||x.distance-y.distance);
-          if (candidates.length) landmark = candidates[0].name;
+      let landmark = a.amenity || a.shop || a.tourism || a.building || a.leisure || a.historic || '';
+      if (!landmark) {
+        const query = '[out:json][timeout:12];(nwr(around:1200,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport|office|healthcare|craft|sport)$"~"."];);out center tags;';
+        for (const endpoint of ['https://overpass-api.de/api/interpreter','https://overpass.kumi.systems/api/interpreter']) {
+          try {
+            const poiResponse = await fetch(endpoint, { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8',Accept:'application/json'}, body:'data='+encodeURIComponent(query), signal:AbortSignal.timeout(13000) });
+            if (!poiResponse.ok) continue;
+            const result = await poiResponse.json();
+            const candidates = (result.elements || []).map(item => {
+              const tags=item.tags||{}, point=item.center||item;
+              if(!tags.name||!Number.isFinite(point.lat)||!Number.isFinite(point.lon)) return null;
+              const north=(point.lat-lat)*111320, east=(point.lon-lng)*111320*Math.cos(lat*Math.PI/180), distance=Math.hypot(north,east);
+              const kind=[tags.amenity,tags.shop,tags.tourism,tags.leisure,tags.historic,tags.public_transport,tags.healthcare,tags.sport].filter(Boolean).join(' ');
+              const priority=/hospital|clinic|school|university|college|market|place_of_worship|temple|bus_station|railway_station|mall|supermarket|hotel|park|museum|library|stadium/.test(kind)?0:1;
+              return {name:tags.name,distance,priority};
+            }).filter(Boolean).sort((x,y)=>x.priority-y.priority||x.distance-y.distance);
+            if(candidates.length){landmark=candidates[0].name;break;}
+          } catch { /* Try the next map-data endpoint. */ }
         }
-      } catch { /* Road and locality are the fallback if nearby POI data is unavailable. */ }
-      const city = a.city || a.town || a.municipality || 'Biratnagar';
-      const parts = [];
-      if (landmark) parts.push('Near ' + landmark);
-      if (road && road !== landmark) parts.push(road);
-      if (area && !parts.some(part => part.includes(area))) parts.push(area);
-      if (!parts.length && data.name && !/biratnagar/i.test(data.name)) parts.push(data.name);
-      const result = { name: parts.join(', ') || data.display_name || fallback.name, area: city };
-      cache.set(key, result);
+      }
+      const parts=[];
+      if(landmark&&!/^(biratnagar|morang)$/i.test(landmark)) parts.push(landmark);
+      if(road&&!parts.includes(road)) parts.push(road);
+      if(locality&&!parts.includes(locality)) parts.push(locality);
+      if(!parts.length&&data.display_name){
+        const useful=data.display_name.split(',').map(s=>s.trim()).filter(s=>s&&!/^(biratnagar|morang|nepal)$/i.test(s));
+        parts.push(...useful.slice(0,2));
+      }
+      const result={name:parts.length?parts.join(', '):'Nearby place near '+city,area:city};
+      cache.set(key,result);
       return result;
-    } catch {
-      return fallback;
-    }
+    } catch { return fallback; }
   }
 
   /* ------------------------------------------------ pickup / destination */

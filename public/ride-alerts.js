@@ -12,6 +12,7 @@
   };
   const button = document.getElementById("rideAlerts");
   const label = document.getElementById("rideAlertStatus");
+  const shortcuts = document.querySelectorAll("[data-alerts]");
   const key = "goride-ride-alerts";
   const available = window.isSecureContext && typeof window.Notification?.requestPermission === "function";
   let enabled = false;
@@ -31,6 +32,22 @@
       : blocked ? "In-app only · Blocked in browser settings"
       : enabled ? "On while GoRide is open · Tap to turn off"
       : "Enable while GoRide is open";
+    for (const shortcut of shortcuts) {
+      shortcut.setAttribute("aria-pressed", String(enabled));
+      shortcut.setAttribute("aria-label", "Ride alerts. " + label.textContent);
+      shortcut.title = label.textContent;
+    }
+  }
+
+  for (const shortcut of shortcuts) {
+    shortcut.addEventListener("click", () => {
+      if (!button.disabled) button.click();
+      else {
+        clearTimeout(timer);
+        notice.textContent = label.textContent;
+        timer = setTimeout(() => { notice.textContent = ""; }, 5000);
+      }
+    });
   }
 
   async function register() {

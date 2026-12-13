@@ -49,7 +49,7 @@ state = dict(user=user, driver={"online": False}, applications=[], rides=[], loc
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(executable_path=os.getenv("CHROMIUM", "/usr/bin/chromium"),
                                          args=["--no-sandbox", "--enable-unsafe-swiftshader"])
-    for width, height in [(390, 844), (1440, 900)]:
+    for width, height in [(390, 844), (1366, 768), (1440, 900)]:
         page = browser.new_page(viewport={"width": width, "height": height}, ignore_https_errors=True)
         rides = []
         tracking = {"serverTime": 100000, "status": "accepted", "position": None}
@@ -93,6 +93,20 @@ with sync_playwright() as playwright:
         page.goto(origin, wait_until="domcontentloaded", timeout=120000)
         page.wait_for_function("window.GoRideSheet && window.GoRide?.getSession()")
         query = page.locator("#cityQuery")
+        def click_visible(selector):
+            # Locator.click may scroll even before a pointer event. Use the actual
+            # on-screen center, including when suggestions have changed the layout.
+            page.wait_for_function("""selector => {
+                const el = document.querySelector(selector);
+                if (!el || el.disabled) return false;
+                const rect = el.getBoundingClientRect();
+                return rect.top >= 0 && rect.bottom <= innerHeight &&
+                    el.contains(document.elementFromPoint(rect.x + rect.width/2, rect.y + rect.height/2));
+            }""", arg=selector, timeout=5000)
+            box = page.locator(selector).bounding_box()
+            assert page.evaluate("scrollY === 0"), selector
+            page.mouse.click(box["x"] + box["width"]/2, box["y"] + box["height"]/2)
+
         def capture(state):
             page.wait_for_selector('#map-bg[data-streets="true"]', timeout=90000)
             if os.getenv("REVIEW_DIR"):
@@ -111,20 +125,26 @@ with sync_playwright() as playwright:
         expect(page.locator("#destination")).to_have_value("Arniko College")
         assert not rides
         page.locator("#pickup").fill("Manual fixture pickup")
-        page.locator("#bookingForm button[type=submit]").click()
+        expect(page.locator("#pickupSuggestionBox")).not_to_be_empty()
+        click_visible("#bookingForm button[type=submit]")
         expect(page.locator("#rideStatus")).to_contain_text("Select your pickup")
         assert not rides
         page.locator("#pickup").fill("airport")
         page.locator("#pickupSuggestionBox button").first.click()
-        page.locator(".pickup-note summary").click()
+        click_visible("#noteAction")
         page.locator("#pickupNote").fill("Meet by the sign")
-        page.locator("#verifyPickup").check()
-        page.locator(".ride-preferences summary").click()
+        page.locator("#noteDialog button").click()
+        click_visible("#pinAction")
+        click_visible("#preferenceAction")
         page.locator("#quietRide").check()
         page.locator("#chatOnly").check()
         expect(page.locator("#preferenceSummary")).to_have_text("Quiet · Chat")
+        page.locator("#preferencesDialog button").click()
+        page.wait_for_timeout(1000)
+        capture("booking")
+        assert page.evaluate("scrollY === 0"), "Choosing trip options moved the page"
         quote = page.locator("#fare").inner_text()
-        page.locator("#bookingForm button[type=submit]").click()
+        click_visible("#bookingForm button[type=submit]")
         expect(page.locator("#rideStatus")).to_contain_text("LOCAL-1")
         assert len(rides) == 1 and rides[0]["pickupCoords"] == {"lat": 26.48139, "lng": 87.26389}
         assert rides[0]["destinationCoords"] == {"lat": 26.4451847, "lng": 87.2800537}
@@ -150,7 +170,7 @@ with sync_playwright() as playwright:
         expect(page.locator("#trackEstimate")).to_have_text("About 4 min · 1.4 km by road")
         marker = page.locator(".goride-live-driver")
         expect(marker).to_be_visible()
-        page.locator("#locateDriver").click()
+        click_visible("#locateDriver")
         page.wait_for_timeout(350)
         capture("live")
         page.wait_for_function("""() => {
@@ -193,7 +213,9 @@ with sync_playwright() as playwright:
         expect(page.locator(".ride-notice")).to_contain_text("New ride request")
         assert page.evaluate("alerts.length") == 5
         page.locator("#mapMenu").click()
-        page.locator("[data-repeat=reverse]").click()
+        page.wait_for_timeout(500)
+        capture("recent")
+        page.locator("#returnTrip").click()
         expect(page.locator("#pickup")).to_have_value("Arniko College")
         expect(page.locator("#destination")).to_have_value("Biratnagar Airport")
         expect(page.locator("#pickupNote")).to_have_value("")

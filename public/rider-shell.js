@@ -31,6 +31,8 @@
     if (state === next) return;
     state = next;
     syncVisibility();
+    sheet.querySelector('.sheet-body').scrollTop = 0;
+    if (state === 'booking') booking.querySelector('.booking-fields').scrollTop = 0;
   }
 
   // The map controls, wordmark and credits sit just above the sheet on phones.
@@ -45,14 +47,70 @@
     setState('booking');
   }
 
+  function focusMapAction() {
+    // Focusing the search field reopens its dropdown and hides the shortcuts.
+    const plan = $('planRide');
+    (plan.getClientRects().length ? plan : $('mapDirections')).focus({ preventScroll: true });
+  }
+
   function closePlace() {
     place.hidden = true;
     const query = $('cityQuery');
     if (query) query.value = '';
     window.dispatchEvent(new Event('goride:place-cleared'));
     setState('idle');
-    query?.focus({ preventScroll: true });
+    focusMapAction();
   }
+
+  // Map shortcuts use the same booking and history paths as the main menu.
+  $('planRide').addEventListener('click', () => $('mapDirections').click());
+  $('quickHistory').addEventListener('click', () => $('viewHistoryBtn').click());
+
+  const body = sheet.querySelector('.sheet-body');
+  const chatButton = $('tripChat');
+  function showDetails() {
+    if (!chatButton.dataset.showingChat) return;
+    delete chatButton.dataset.showingChat;
+    chatButton.querySelector('span').textContent = 'Chat';
+    chatButton.querySelector('use').setAttribute('href', '#i-chat');
+  }
+  chatButton.addEventListener('click', () => {
+    if (chatButton.dataset.showingChat) {
+      body.scrollTop = 0;
+      showDetails();
+      return;
+    }
+    trip.querySelector('.goride-chat-panel input')?.focus({ preventScroll: true });
+    body.scrollTop = body.scrollHeight;
+    if (body.scrollTop > 0) {
+      chatButton.dataset.showingChat = 'true';
+      chatButton.querySelector('span').textContent = 'Trip info';
+      chatButton.querySelector('use').setAttribute('href', '#i-route');
+    }
+  });
+  body.addEventListener('scroll', () => {
+    if (body.scrollTop + body.clientHeight < body.scrollHeight - 2 || !body.scrollTop) showDetails();
+  }, { passive: true });
+
+  booking.querySelectorAll('[data-options]').forEach(button => {
+    button.addEventListener('click', () => $(button.dataset.options).showModal());
+  });
+
+  function reflectOptions() {
+    const note = Boolean($('pickupNote').value.trim());
+    $('noteAction').classList.toggle('selected', note);
+    $('noteAction').querySelector('span').textContent = note ? 'Note added' : 'Add note';
+    $('pinAction').querySelector('span').textContent = $('verifyPickup').checked ? 'PIN on' : 'Pickup PIN';
+    const preferences = ['preferFemaleDriver', 'quietRide', 'chatOnly'].some(id => $(id).checked);
+    $('preferenceAction').classList.toggle('selected', preferences);
+    const payment = $('paymentMethod').value === 'Cash' ? 'Cash' : 'Digital';
+    $('paymentAction').querySelector('span').textContent = payment;
+    $('paymentAction').setAttribute('aria-label', 'Payment, ' + payment);
+  }
+  for (const id of ['pickupNote', 'verifyPickup', 'preferFemaleDriver', 'quietRide', 'chatOnly']) {
+    $(id).addEventListener('input', reflectOptions);
+  }
+  reflectOptions();
 
   // Capture phase: open the form before city-search.js / the map script move focus into it.
   document.addEventListener('click', event => {
@@ -77,7 +135,7 @@
       $('cityRide')?.focus({ preventScroll: true });
     } else {
       setState('idle');
-      $('cityQuery')?.focus({ preventScroll: true });
+      focusMapAction();
     }
   });
   sheet.addEventListener('keydown', event => {
@@ -122,6 +180,7 @@
   const money = value => (window.GoRide?.money ? window.GoRide.money(value) : 'NPR ' + Math.round(value));
 
   function syncControls() {
+    reflectOptions();
     if (vehicleSelect) rideRadios.forEach(radio => { radio.checked = radio.value === vehicleSelect.value; });
     if (paymentSelect) payRadios.forEach(radio => { radio.checked = radio.value === paymentSelect.value; });
     if (window.GoRide?.estimateFare) {
@@ -146,6 +205,7 @@
     if (!radio.checked || !paymentSelect) return;
     paymentSelect.value = radio.value;
     paymentSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    $('paymentDialog').close();
     syncControls();
   }));
   vehicleSelect?.addEventListener('change', syncControls);
@@ -170,20 +230,6 @@
     originalOpenBooking();
     syncControls();
   };
-
-  // Tuck the free-text booking assistant behind a disclosure: the form is the main path.
-  function wrapAssistant() {
-    const box = booking.querySelector('.assistant-box');
-    if (!box || box.closest('.assistant-disclosure')) return;
-    const details = document.createElement('details');
-    details.className = 'assistant-disclosure';
-    const summary = document.createElement('summary');
-    summary.textContent = 'Or describe your trip in a sentence';
-    box.replaceWith(details);
-    details.append(summary, box);
-  }
-  new MutationObserver(wrapAssistant).observe(booking, { childList: true, subtree: true });
-  wrapAssistant();
 
   // Place card: distance from you and the cheapest fare, once GPS is known.
   window.addEventListener('goride:place-selected', event => {

@@ -124,7 +124,8 @@
         <button id="assistantSend" class="secondary-btn" type="button">Ask</button>
       </div>
       <p id="assistantReply" class="fine-print" aria-live="polite">The guide reads your sentence, fills the form and never guesses a place.</p>`;
-    status.insertAdjacentElement("beforebegin", panel);
+    if ($("assistantSlot")) $("assistantSlot").append(panel);
+    else status.insertAdjacentElement("beforebegin", panel);
 
     $("assistantSend").addEventListener("click", async () => {
       const question = $("assistantAsk").value.trim();

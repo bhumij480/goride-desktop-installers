@@ -231,11 +231,12 @@ vehicle.addEventListener("change", updateFare);
 function updatePreferences() {
   if (!$("preferenceSummary")) return;
   $("preferenceSummary").textContent = [
+    $("preferFemaleDriver")?.checked ? "Female driver" : "",
     $("quietRide").checked ? "Quiet" : "",
     $("chatOnly").checked ? "Chat" : ""
   ].filter(Boolean).join(" · ");
 }
-for (const id of ["quietRide", "chatOnly"]) $(id)?.addEventListener("change", updatePreferences);
+for (const id of ["quietRide", "chatOnly", "preferFemaleDriver"]) $(id)?.addEventListener("change", updatePreferences);
 updatePreferences();
 for (const id of ["pickup", "destination"]) {
   $(id).addEventListener("input", () => {
@@ -305,7 +306,7 @@ $("bookingForm").addEventListener("submit", async event => {
   updatePreferences();
   if ($("pickupNote")) {
     $("pickupNote").value = "";
-    $("pickupNote").closest("details").open = false;
+    $("pickupNote").dispatchEvent(new Event("input"));
   }
   render();
   const confirmation = `Request ${ride.id} sent for ${money(ride.fare)}. Waiting for a driver to accept.`;
@@ -764,8 +765,12 @@ function loadPreviousTrip(ride, reverse) {
     return { name, ...ride[key + "Coords"] };
   });
   if (reverse) stops.reverse();
+  $("historyDialog")?.close();
   window.GoRideSheet?.openBooking();
-  if ($("pickupNote")) $("pickupNote").value = "";
+  if ($("pickupNote")) {
+    $("pickupNote").value = "";
+    $("pickupNote").dispatchEvent(new Event("input"));
+  }
   setStop("pickup", stops[0], false);
   setStop("destination", stops[1], false);
   const type = ride.vehicle === "Auto / E-rickshaw" ? "Auto" : ride.vehicle;
@@ -784,6 +789,13 @@ function renderRideHistory(history, current) {
   const key = JSON.stringify([hasTrip, own.map(ride => [ride.id, ride.status, ride.fare])]);
   if (history.dataset.renderKey === key) return;
   history.dataset.renderKey = key;
+  const latest = own.find(ride => ride.status === "completed");
+  if ($("recentRoute")) {
+    $("recentRoute").hidden = hasTrip || !latest;
+    $("recentStops").textContent = latest ? (latest.pickup === "My current location" ? "Previous pickup" : latest.pickup) + " → " + latest.destination : "";
+    $("rideAgain").onclick = latest ? () => loadPreviousTrip(latest, false) : null;
+    $("returnTrip").onclick = latest ? () => loadPreviousTrip(latest, true) : null;
+  }
   history.innerHTML =
     '<div class="panel-heading"><h2>Your ride history</h2><button id="refreshRecords" class="secondary-btn">Refresh</button></div>' +
     (own.length
@@ -925,6 +937,12 @@ function render() {
   let passengerRide=document.getElementById("passengerActiveRide");
   if(!passengerRide){passengerRide=document.createElement("section");passengerRide.id="passengerActiveRide";passengerRide.className="panel";history.after(passengerRide);}
   passengerRide.hidden=!passengerActive;
+  if ($("tripActions")) {
+    $("tripActions").hidden = !passengerActive;
+    const matched = passengerActive && ACTIVE_RIDE_STATUSES.includes(passengerActive.status);
+    $("tripChat").hidden = $("shareTrip").hidden = !matched;
+    if (!matched) $("locateDriver").hidden = true;
+  }
   window.dispatchEvent(new CustomEvent("goride:current-trip", {
     detail: passengerActive && ACTIVE_RIDE_STATUSES.includes(passengerActive.status)
       ? { id: passengerActive.id, sharingUntil: passengerActive.sharingUntil } : null
@@ -957,6 +975,9 @@ function render() {
       passengerActive.pinRequired, passengerActive.pinLocked, Boolean(passengerActive.pickupPin),
       passengerActive.driverVehicle?.plate, passengerActive.quietRide, passengerActive.chatOnly].join("|");
     if (passengerRide.dataset.tripKey !== tripKey) {
+      if (passengerRide.dataset.status !== passengerActive.status) {
+        passengerRide.closest(".sheet-body")?.scrollTo(0, 0);
+      }
       passengerRide.dataset.tripKey = tripKey;
       const step = { searching: 0, accepted: 1, arrived: 2, in_progress: 3 }[passengerActive.status] ?? 0;
       const steps = ["Requested", "Driver on the way", "Driver arrived", "On trip"]
@@ -976,19 +997,16 @@ function render() {
         + `<ol class="trip-steps" aria-label="Ride progress">${steps}</ol>`
         + driverBlock
         + (["accepted", "in_progress"].includes(passengerActive.status)
-          ? `<div class="pickup-tracker"><div><strong id="trackStage">Waiting for driver GPS</strong><small id="trackEstimate"></small></div><button type="button" id="locateDriver" hidden>Show on map</button></div>` : "")
+          ? `<div class="pickup-tracker"><div><strong id="trackStage">Waiting for driver GPS</strong><small id="trackEstimate"></small></div></div>` : "")
         + passengerPickup(passengerActive)
         + (times ? `<p class="fine-print">${times}</p>` : "")
-        + `<div class="trip-actions">${broadenButton}
-          ${passengerActive.status !== "searching" && $("shareTripDialog")
-            ? `<button id="shareTrip" class="secondary-btn">${passengerActive.sharingUntil ? "Manage sharing" : "Share trip"}</button>` : ""}
-          ${cancelButton}</div>`
+        + (broadenButton || cancelButton ? `<div class="trip-actions">${broadenButton}${cancelButton}</div>` : "")
         + `<div class="trip-route"><p><span class="route-marker pickup" aria-hidden="true"></span><span><small>Pickup</small>${escapeHTML(passengerActive.pickup)}</span></p><p><span class="route-marker dest" aria-hidden="true"></span><span><small>Destination</small>${escapeHTML(passengerActive.destination)}</span></p></div>`;
       if ($("resetPickup")) $("resetPickup").onclick = () => rideAction(passengerActive.id, "reset_pin");
     }
     const pin = passengerRide.querySelector(".pickup-code");
     if (pin && pin.textContent !== passengerActive.pickupPin) pin.textContent = passengerActive.pickupPin;
-    const sharing = $("shareTrip");
+    const sharing = $("shareTrip")?.querySelector("span");
     const label = passengerActive.sharingUntil ? "Manage sharing" : "Share trip";
     if (sharing && sharing.textContent !== label) sharing.textContent = label;
     if (ACTIVE_RIDE_STATUSES.includes(passengerActive.status)) renderChatPanel(passengerActive, "passengerActiveRide");

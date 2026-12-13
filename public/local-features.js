@@ -336,13 +336,40 @@
     }, { enableHighAccuracy: true, maximumAge: 0, timeout: 30000 });
   }
 
-  // Do not replace GPS coordinates with a nearby village name from reverse geocoding.
-  // The returned address may be a locality centroid or a neighbouring settlement.
+  // Convert the passenger's GPS coordinates into a readable pickup place name.
+  // Keep the exact GPS coordinates for routing and fare calculation.
   async function reverseGeocode(lat, lng) {
     const pickup = $('pickup');
     if (!pickup || pickupManuallyEdited) return;
-    pickup.value = 'My current location';
-    setGpsStatus('Using your device GPS position. Accuracy is shown on the map.');
+    const requestedAt = Date.now();
+    if (requestedAt - lastReverseGeocodeAt < 1000) return;
+    lastReverseGeocodeAt = requestedAt;
+    const coordinates = { lat, lng };
+    try {
+      const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=' +
+        encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lng);
+      const response = await fetch(url, { headers: { Accept: 'application/json' } });
+      if (!response.ok) throw new Error('Place lookup unavailable');
+      const data = await response.json();
+      const address = data && data.address ? data.address : {};
+      const placeName = [
+        address.amenity || address.building || address.shop || address.tourism,
+        address.road || address.pedestrian || address.residential,
+        address.neighbourhood || address.suburb || address.village || address.town || address.city || address.county
+      ].filter(Boolean).filter((value, index, values) => values.indexOf(value) === index).join(', ') ||
+        data.display_name;
+      // Ignore an old lookup if the passenger has moved or edited the pickup meanwhile.
+      if (!placeName || pickupManuallyEdited || window.goridePickupCoordinates?.lat !== coordinates.lat ||
+          window.goridePickupCoordinates?.lng !== coordinates.lng) return;
+      pickup.value = placeName;
+      setGpsStatus('Pickup place found: ' + placeName);
+    } catch {
+      if (!pickupManuallyEdited && window.goridePickupCoordinates?.lat === coordinates.lat &&
+          window.goridePickupCoordinates?.lng === coordinates.lng) {
+        pickup.value = 'My current location';
+        setGpsStatus('Using your device GPS position. Place name is temporarily unavailable.');
+      }
+    }
   }
 
   function updateMyPosition(pos, resolveAddress) {

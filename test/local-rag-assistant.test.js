@@ -36,6 +36,13 @@ test("local RAG retrieves grounded ride lifecycle help without an external model
   assert.ok(result.sources.includes("Ride status and trip stages"));
 });
 
+test("riders can look up the PIN, sharing and quiet-ride controls", () => {
+  const rag = loadLocalRag({ role: "passenger" });
+  for (const [question, id] of [["Pickup PIN", "trip-pin"], ["Share trip link", "share"], ["Quiet ride", "quiet"]]) {
+    assert.equal(rag.retrieve(question, "passenger")[0].id, id);
+  }
+});
+
 test("local RAG scopes help documents to the signed-in role", () => {
   const passenger = loadLocalRag({ role: "passenger" });
   const driver = loadLocalRag({ role: "driver" });

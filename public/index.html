@@ -214,6 +214,12 @@
                     </fieldset>
                     <select id="paymentMethod" class="sr-only" tabindex="-1" aria-hidden="true"><option>Cash</option><option>Digital payment</option></select>
                     <label class="switch-row"><span><strong>Prefer a female driver</strong><small>Night trips, when a verified driver is free</small></span><input id="preferFemaleDriver" type="checkbox" class="switch"></label>
+                    <label class="switch-row"><span><strong>Verify pickup with a PIN</strong><small>Give four digits to your driver in person to start the trip.</small></span><input id="verifyPickup" type="checkbox" class="switch"></label>
+                    <details class="ride-preferences">
+                      <summary>Ride preferences <span id="preferenceSummary"></span></summary>
+                      <label class="switch-row"><span><strong>Quiet ride</strong><small>Keep conversation to trip essentials.</small></span><input id="quietRide" type="checkbox" class="switch"></label>
+                      <label class="switch-row"><span><strong>Message me in chat</strong><small>Ask the driver to send pickup instructions in writing.</small></span><input id="chatOnly" type="checkbox" class="switch"></label>
+                    </details>
                   </div>
 
                   <div class="booking-footer">
@@ -280,6 +286,25 @@
     </div>
   </section>
 
+  <dialog id="shareTripDialog" class="modal trip-share" aria-labelledby="shareTitle">
+    <form method="dialog"><button class="modal-close" aria-label="Close trip sharing">×</button></form>
+    <p class="eyebrow">GoRiDE</p>
+    <h2 id="shareTitle">Share trip progress</h2>
+    <p>Anyone with the link can see the trip stage, vehicle type and rough distance left. Names, stops, exact location, messages and your PIN stay private.</p>
+    <p class="fine-print">Send it only to someone you trust. The link lasts up to two hours. When the ride ends, only the final status appears for up to ten more minutes within that limit.</p>
+    <p id="shareState"></p>
+    <div id="shareTools" hidden>
+      <label for="shareUrl">Private link</label>
+      <input id="shareUrl" readonly autocomplete="off" spellcheck="false">
+      <div class="button-row">
+        <button class="primary-btn" id="copyTripLink" type="button">Copy link</button>
+        <button class="secondary-btn" id="sendTripLink" type="button">Share…</button>
+      </div>
+    </div>
+    <button class="primary-btn" id="createTripLink" type="button">Create link</button>
+    <button class="secondary-btn" id="stopTripLink" type="button" hidden>Stop sharing</button>
+    <p id="shareNotice" role="status" aria-live="polite"></p>
+  </dialog>
   <dialog id="applicationReviewDialog" class="modal review-modal">
     <form method="dialog"><button class="modal-close" aria-label="Close">×</button></form>
     <div id="applicationReviewContent"></div>
@@ -370,6 +395,7 @@
   <script src="/city-search.js"></script>
   <script src="/ride-pricing.js"></script>
   <script src="app.js"></script>
+  <script src="/trip-sharing.js"></script>
   <script src="local-features.js"></script>
   <script src="assistive-features.js"></script>
   <script src="local-rag-assistant.js"></script>

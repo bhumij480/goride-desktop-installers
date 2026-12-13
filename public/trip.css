@@ -1,0 +1,32 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100svh; padding: 28px 18px;
+  display: grid; place-items: center; color: #0f1b2d; background: #f3f5f8;
+  font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+}
+main { width: min(100%, 452px); }
+header, .status-line, .updates, footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+header { margin: 0 4px 20px; font-size: 14px; font-weight: 650; }
+section { border: 1px solid #dce1e9; background: #fff; border-radius: 24px; padding: clamp(20px, 6vw, 32px); box-shadow: 0 12px 32px #1329470c; }
+.status-line { font-size: 14px; font-weight: 650; color: #516077; }
+#badge { display: inline-flex; align-items: center; gap: 8px; }
+#badge::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #748298; }
+[data-state="live"] #badge::before { background: #188049; box-shadow: 0 0 0 4px #e5f6ec; }
+[data-state="offline"] #badge::before { background: #bb480e; }
+h1 { margin: 20px 0 8px; font-size: clamp(28px, 7vw, 36px); letter-spacing: -.045em; line-height: 1.12; }
+p { margin: 0; color: #506077; }
+ol { list-style: none; padding: 0; margin: 28px 0 4px; }
+li { position: relative; color: #69768a; padding: 0 0 22px 36px; font-size: 15px; }
+li:last-child { padding-bottom: 0; }
+li::before { content: ""; background: #fff; width: 10px; height: 10px; border: 2px solid #c4ccd7; position: absolute; top: 4px; left: 3px; border-radius: 50%; z-index: 1; }
+li:not(:last-child)::after { content: ""; position: absolute; left: 9px; top: 13px; bottom: -10px; width: 2px; background: #dce1e9; }
+li.done::before, li.done::after { border-color: #0f1b2d; background: #0f1b2d; }
+li[aria-current] { font-weight: 700; color: #0f1b2d; }
+li[aria-current]::before { border-color: #d9300e; background: #d9300e; box-shadow: 0 0 0 4px #ffe8de; }
+.updates:not(:empty) { margin-top: 24px; border-top: 1px solid #e5e9ef; padding-top: 16px; font-size: 13px; color: #53627a; }
+.updates:has(#checked:empty):has(button[hidden]) { display: none; }
+button { background: white; color: #0f1b2d; font: inherit; font-weight: 650; min-height: 44px; border: 1px solid #c8d1de; border-radius: 12px; padding: 0 16px; cursor: pointer; }
+button:disabled { opacity: .55; }
+footer { align-items: flex-start; justify-content: flex-start; margin: 20px 6px 0; font-size: 13px; color: #506077; }
+footer svg { flex-shrink: 0; }

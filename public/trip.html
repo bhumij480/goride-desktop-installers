@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow,noarchive">
+  <meta name="referrer" content="same-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Shared trip · GoRiDE</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/trip.css">
+  <script src="/trip.js" defer></script>
+</head>
+<body>
+  <main>
+    <header>
+      <img src="/brand/goride-wordmark.svg" width="112" alt="GoRiDE">
+      <span>Shared trip</span>
+    </header>
+    <section aria-labelledby="stage">
+      <div class="status-line"><span id="badge">Connecting</span><span id="vehicle"></span></div>
+      <div aria-live="polite" aria-atomic="true">
+        <h1 id="stage">Checking the trip…</h1>
+        <p id="summary">Getting the latest update from GoRiDE.</p>
+      </div>
+      <noscript>Enable JavaScript to check this link.</noscript>
+      <ol id="steps" aria-label="Trip progress" hidden>
+        <li>Driver on the way</li>
+        <li>At pickup</li>
+        <li>On trip</li>
+        <li>Trip complete</li>
+      </ol>
+      <div class="updates">
+        <span id="checked"></span>
+        <button type="button" id="retry" hidden>Refresh</button>
+      </div>
+    </section>
+    <footer>
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></svg>
+      <p>Keep this link private. It hides names, addresses and exact locations. Access lasts up to two hours and ends within ten minutes of the trip finishing.</p>
+    </footer>
+  </main>
+</body>
+</html>

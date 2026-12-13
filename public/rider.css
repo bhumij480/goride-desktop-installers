@@ -477,6 +477,43 @@ input.switch:checked::after { transform: translateX(18px); }
 .trip-fare { margin: var(--gr-space-3) 0 0; color: var(--gr-ink-2); font-size: var(--gr-text-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
 .trip-actions { display: flex; flex-wrap: wrap; gap: var(--gr-space-2); margin-top: var(--gr-space-3); }
 .trip-actions .secondary-btn { flex: 1 1 140px; }
+.trip-actions + .trip-route { margin-top: var(--gr-space-3); }
+.ride-sheet[data-state="idle"] .trip-card { border: 0; }
+.pickup-phrases summary { cursor: pointer; padding: 10px 0; font-size: var(--gr-text-sm); font-weight: 650; }
+.pickup-phrases button {
+  display: block; width: 100%; background: var(--gr-surface-2); color: var(--gr-ink);
+  font-size: var(--gr-text-sm); text-align: left; border-radius: 10px; margin: 4px 0;
+  padding: 8px 12px; font-weight: 600; border: 1px solid var(--gr-line);
+}
+.pickup-phrases button span { display: block; color: var(--gr-muted); font-weight: 500; }
+.ride-preferences { border-top: 1px solid var(--gr-line); }
+.ride-preferences summary { padding: 12px 0; cursor: pointer; font-size: var(--gr-text-sm); font-weight: 650; }
+.ride-preferences summary span { float: right; color: var(--gr-muted); font-weight: 500; }
+.ride-preferences label + label { margin-top: 12px; }
+.trip-plate, .trip-preferences { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; font-size: var(--gr-text-sm); }
+.trip-plate strong { padding: 3px 8px; border-radius: 6px; border: 1px solid var(--gr-ink-2); letter-spacing: .04em; }
+.trip-preferences span { background: var(--gr-surface-2); color: var(--gr-ink-2); border-radius: 6px; padding: 5px 8px; font-size: var(--gr-text-xs); font-weight: 650; }
+.pickup-check, .active-ride .pickup-check, .driver-pin {
+  display: block; padding: 12px 14px; margin: 12px 0 0; background: var(--gr-surface-2);
+  border-inline-start: 3px solid var(--gr-accent); border-radius: 8px; font-size: var(--gr-text-sm);
+}
+.pickup-check span, .driver-pin { font-weight: 700; }
+.pickup-code { display: inline-block; margin-left: 14px; font-size: 24px; vertical-align: middle; letter-spacing: .16em; font-variant-numeric: tabular-nums; }
+.pickup-check p, .driver-pin small { display: block; font-size: var(--gr-text-xs); color: var(--gr-muted); margin: 6px 0 0; font-weight: 500; }
+.pickup-check button, .driver-pin input { margin-top: 10px; }
+#startPin { max-width: 100%; font-size: 20px; letter-spacing: .12em; font-variant-numeric: tabular-nums; }
+.trip-messages { max-height: 150px; overflow: auto; font-size: var(--gr-text-sm); overflow-wrap: anywhere; }
+.trip-messages p { margin: 0 0 4px; }
+.goride-chat-panel form input { flex: 1; min-width: 0; }
+#shareTripDialog { width: min(440px, calc(100vw - 28px)); padding: 24px; }
+#shareTripDialog[open] { display: grid; gap: 14px; }
+#shareTripDialog > :not(form) { margin: 0; padding: 0; min-width: 0; }
+#shareTripDialog > button { padding: 12px 16px; }
+#shareTripDialog p:empty { display: none; }
+#shareTripDialog h2 { font-size: 24px; }
+#shareTripDialog p:not(.eyebrow) { color: var(--gr-ink-2); font-size: var(--gr-text-sm); line-height: 1.5; }
+#shareTripDialog #shareState, #shareTripDialog #shareNotice { font-weight: 650; }
+#shareTripDialog #shareUrl { margin-top: 6px; }
 .trip-card .goride-chat-panel { margin-top: var(--gr-space-3) !important; padding: var(--gr-space-3) 0 0; border: 0; border-top: 1px solid var(--gr-line); border-radius: 0; background: transparent; box-shadow: none; }
 .goride-chat-panel { margin-top: var(--gr-space-4) !important; padding: var(--gr-space-4); border-radius: var(--gr-radius); box-shadow: none; }
 .goride-chat-panel h3 { margin: 0 0 var(--gr-space-2); font-size: var(--gr-text-sm); }

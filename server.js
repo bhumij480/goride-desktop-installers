@@ -44,6 +44,7 @@ const types = {
 };
 
 const pricing = require("./public/ride-pricing");
+const trips = require("./lib/trip-options");
 const APPLICATION_STATUSES = ["pending", "under_review", "action_required", "approved", "rejected", "suspended"];
 const REVIEW_STATUSES = ["under_review", "approved", "rejected", "action_required", "suspended"];
 const REASON_REQUIRED = ["action_required", "rejected", "suspended"];
@@ -179,6 +180,7 @@ function mapRide(row, viewer = {}) {
     startedAt: row.started_at ? row.started_at.toISOString() : null,
     updatedAt: row.updated_at ? row.updated_at.toISOString() : row.created_at.toISOString(),
     requestedFemaleDriver: Boolean(row.requested_female_driver),
+    ...trips.privateDetails(row, isPassenger, isAssignedDriver),
     hasLiveOffer: isPassenger && row.status === "searching" && row.has_live_offer === true,
     pickupCoords: row.pickup_lat != null && row.pickup_lng != null ? { lat: Number(row.pickup_lat), lng: Number(row.pickup_lng) } : null,
     destinationCoords: row.destination_lat != null && row.destination_lng != null ? { lat: Number(row.destination_lat), lng: Number(row.destination_lng) } : null,
@@ -956,9 +958,10 @@ route("GET", "/api/state", async ({ user }) => {
   let rides = [];
   if (isAdmin) {
     const result = await db.query(
-      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}
+      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}, ${trips.fields}
          from rides r
          left join lateral (select name from users where phone = r.passenger_phone order by (role = 'passenger') desc limit 1) pu on true
+         ${trips.joins}
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
         order by r.created_at desc limit 200`
     );
@@ -968,9 +971,10 @@ route("GET", "/api/state", async ({ user }) => {
     const approved = await approvedDriver(user.phone);
     const showRequests = online && approved;
     const result = await db.query(
-      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}, mine.expires_at as offer_expires_at
+      `select r.*, pu.name as passenger_name, du.name as driver_name, ${liveOfferSql}, ${trips.fields}, mine.expires_at as offer_expires_at
          from rides r
          left join lateral (select name from users where phone = r.passenger_phone order by (role = 'passenger') desc limit 1) pu on true
+         ${trips.joins}
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
          left join ride_offers mine on mine.ride_id = r.id and mine.driver_phone = $1 and mine.status = 'offered' and mine.expires_at > now()
         where r.driver_phone = $1
@@ -986,8 +990,9 @@ route("GET", "/api/state", async ({ user }) => {
     rides = result.rows.map(row => mapRide(row, user));
   } else {
     const result = await db.query(
-      `select r.*, du.name as driver_name, ${liveOfferSql}
+      `select r.*, du.name as driver_name, ${liveOfferSql}, ${trips.fields}
          from rides r
+         ${trips.joins}
          left join users du on du.phone = r.driver_phone and du.role = 'driver'
         where r.passenger_phone = $1
         order by r.created_at desc limit 100`,
@@ -1086,6 +1091,7 @@ route("POST", "/api/rides", async ({ user, authUser, body }) => {
         [newId("R"), user.phone, pickup, destination, vehicle, payment, quote.fare, Boolean(body.requestedFemaleDriver),
           pickupCoords.lat, pickupCoords.lng, destinationCoords.lat, destinationCoords.lng, JSON.stringify(chat)]
       );
+      await trips.savePreferences(client, result.rows[0].id, body);
       await client.query("commit");
       return result.rows[0];
     } catch (error) {
@@ -1097,8 +1103,14 @@ route("POST", "/api/rides", async ({ user, authUser, body }) => {
   return mapRide(ride, user);
 });
 
+// A contact needs only the bearer link. Keep its token in the POST body.
+route("POST", "/api/trip-status", async ({ body }) => trips.follow(db, body.token));
+
 route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
   const action = clean(body.action, 20);
+  if (["share", "stop_share", "reset_pin"].includes(action)) {
+    return trips.passengerAction(db, params.id, user.phone, action);
+  }
   const result = await db.query("select * from rides where id = $1", [params.id]);
   const ride = result.rows[0];
   if (!ride) throw new HttpError(404, "Ride not found.");
@@ -1229,14 +1241,8 @@ route("PATCH", "/api/rides/:id", async ({ user, params, body }) => {
     if (ride.status !== "arrived" || ride.driver_phone !== user.phone) {
       throw new HttpError(409, "Mark your arrival before starting this trip.");
     }
-    const updated = await db.query(
-      `update rides set status = 'in_progress', started_at = now()
-        where id = $1 and status = 'arrived' and driver_phone = $2
-        returning *`,
-      [ride.id, user.phone]
-    );
-    if (!updated.rowCount) throw new HttpError(409, "This ride can no longer be started.");
-    return mapRide(updated.rows[0], user);
+    const started = await trips.startRide(db, ride.id, user.phone, body.pickupPin);
+    return mapRide(started, user);
   }
 
   if (action === "complete") {
@@ -1991,7 +1997,7 @@ const requestHandler = async (req, res) => {
     const matched = matchRoute(req.method, pathname);
     if (!matched) return sendJson(res, 404, { error: "Unknown API route." });
 
-    const authSession = ["/api/health", "/api/admin/logout"].includes(pathname) ? null : await getNeonAuthSession(req);
+    const authSession = ["/api/health", "/api/trip-status", "/api/admin/logout"].includes(pathname) ? null : await getNeonAuthSession(req);
     const authUser = authSession?.user || null;
     const profileUser = authSession ? await currentUser(authSession) : null;
     // Check every admin profile, including on shared routes such as state and GPS.
@@ -2003,7 +2009,7 @@ const requestHandler = async (req, res) => {
     } else if (isAdminRoute) {
       user = null;
     }
-    const publicRoutes = ["/api/health", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify",
+    const publicRoutes = ["/api/health", "/api/trip-status", "/api/auth/session", "/api/auth/profile", "/api/auth/link/request", "/api/auth/link/verify",
       "/api/auth/link/email/request", "/api/auth/link/email/verify", "/api/auth/link/admin", "/api/auth/lookup",
       "/api/admin/login", "/api/admin/logout", "/api/admin/session"];
     if (!user && !publicRoutes.includes(pathname)) {

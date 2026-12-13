@@ -339,43 +339,56 @@
   // Resolve a GPS point to a nearby named landmark/POI, then a road and neighbourhood.
   // Coordinates remain exact and are never replaced by the display label.
   async function lookupNearbyPlace(lat, lng) {
-    const reverseUrl = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=' +
-      encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lng);
-    const response = await fetch(reverseUrl, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error('Reverse geocoding unavailable');
+    const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&zoom=18&lat=' + encodeURIComponent(lat) + '&lon=' + encodeURIComponent(lng);
+    const response = await fetch(url, { headers: { Accept: 'application/json' } });
+    if (!response.ok) throw new Error('Reverse lookup unavailable');
     const data = await response.json();
     const a = data.address || {};
+    const city = a.city || a.town || a.municipality || a.county || 'Biratnagar';
+    const locality = a.neighbourhood || a.suburb || a.quarter || a.village || a.residential || '';
     const road = a.road || a.pedestrian || a.residential || a.footway || '';
-    const area = a.neighbourhood || a.suburb || a.quarter || a.village || a.town || a.city || 'Biratnagar';
-    let landmark = '';
-    // Search mapped named POIs close to the pin so a city-only result is not shown.
-    try {
-      const query = '[out:json][timeout:8];(node(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];way(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];relation(around:450,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport)$"~"."];);out center tags;';
-      const poiResponse = await fetch('https://overpass-api.de/api/interpreter', {
-        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-        body: 'data=' + encodeURIComponent(query), signal: AbortSignal.timeout(9000)
-      });
-      if (poiResponse.ok) {
-        const result = await poiResponse.json();
-        const candidates = (result.elements || []).map(item => {
-          const p = item.tags || {}, point = item.center || item;
-          if (!p.name || !Number.isFinite(point.lat) || !Number.isFinite(point.lon)) return null;
-          const dLat = (point.lat - lat) * 111320, dLng = (point.lon - lng) * 111320 * Math.cos(lat * Math.PI / 180);
-          const distance = Math.hypot(dLat, dLng);
-          const kind = p.amenity || p.shop || p.tourism || p.leisure || p.historic || p.public_transport || '';
-          const priority = /hospital|school|university|college|market|place_of_worship|temple|bus_station|railway_station|mall|supermarket|hotel|park|museum|library/.test(kind) ? 0 : 1;
-          return { name: p.name, distance, priority };
-        }).filter(Boolean).sort((x,y) => x.priority-y.priority || x.distance-y.distance);
-        if (candidates.length) landmark = candidates[0].name;
+    let landmark = a.amenity || a.shop || a.tourism || a.building || a.leisure || a.historic || '';
+    // Search a wider area: a named public place is more useful than a city label.
+    if (!landmark) {
+      const query = '[out:json][timeout:12];(nwr(around:1200,' + lat + ',' + lng + ')[name][~"^(amenity|shop|tourism|leisure|historic|building|public_transport|office|healthcare|craft|sport)$"~"."];);out center tags;';
+      const endpoints = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+      for (const endpoint of endpoints) {
+        try {
+          const poiResponse = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8', Accept: 'application/json' },
+            body: 'data=' + encodeURIComponent(query),
+            signal: AbortSignal.timeout(13000)
+          });
+          if (!poiResponse.ok) continue;
+          const result = await poiResponse.json();
+          const candidates = (result.elements || []).map(item => {
+            const tags = item.tags || {}, point = item.center || item;
+            if (!tags.name || !Number.isFinite(point.lat) || !Number.isFinite(point.lon)) return null;
+            const north = (point.lat - lat) * 111320;
+            const east = (point.lon - lng) * 111320 * Math.cos(lat * Math.PI / 180);
+            const distance = Math.hypot(north, east);
+            const kind = [tags.amenity,tags.shop,tags.tourism,tags.leisure,tags.historic,tags.public_transport,tags.healthcare,tags.sport].filter(Boolean).join(' ');
+            const priority = /hospital|clinic|school|university|college|market|place_of_worship|temple|bus_station|railway_station|mall|supermarket|hotel|park|museum|library|stadium/.test(kind) ? 0 : 1;
+            return { name: tags.name, distance, priority };
+          }).filter(Boolean).sort((x,y) => x.priority-y.priority || x.distance-y.distance);
+          if (candidates.length) { landmark = candidates[0].name; break; }
+        } catch { /* Try the next public map-data endpoint. */ }
       }
-    } catch { /* Use the detailed reverse-geocoded road/locality when POI data is unavailable. */ }
-    const city = a.city || a.town || a.municipality || 'Biratnagar';
-    const parts = [];
-    if (landmark) parts.push('Near ' + landmark);
-    if (road && road !== landmark) parts.push(road);
-    if (area && !parts.some(part => part.includes(area))) parts.push(area);
-    if (!parts.length && data.name && !/biratnagar/i.test(data.name)) parts.push(data.name);
-    return { name: parts.join(', ') || data.display_name || 'Biratnagar', area: city };
+    }
+    const displayParts = [];
+    if (landmark && !/^(biratnagar|morang)$/i.test(landmark)) displayParts.push(landmark);
+    if (road && !displayParts.includes(road)) displayParts.push(road);
+    if (locality && !displayParts.includes(locality)) displayParts.push(locality);
+    // Nominatim's full display name often contains a road/locality even when
+    // its structured address only returns the city. Never use city alone.
+    if (!displayParts.length && data.display_name) {
+      const pieces = data.display_name.split(',').map(s => s.trim()).filter(Boolean);
+      const useful = pieces.filter(s => !/^(biratnagar|morang|nepal)$/i.test(s));
+      displayParts.push(...useful.slice(0, 2));
+    }
+    const name = displayParts.length ? displayParts.join(', ') : 'Nearby place near ' + city;
+    return { name, area: city };
   }
 
   async function reverseGeocode(lat, lng) {

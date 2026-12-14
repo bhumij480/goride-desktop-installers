@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "description": "GoRide driver review and ride booking prototype with a Postgres backend",
+  "main": "electron/main.js",
   "scripts": {
     "start": "npm run build:realtime && node server.js",
     "db:check": "node db/check.js",
@@ -13,7 +14,11 @@
     "build:realtime": "esbuild public/realtime-entry.js --bundle --format=esm --platform=browser --outfile=public/realtime.js",
     "realtime:smoke": "node scripts/realtime-smoke.mjs",
     "db:smoke": "node scripts/db-integrity-smoke.js",
-    "e2e:admin-audit": "node scripts/e2e-admin-audit.js"
+    "e2e:admin-audit": "node scripts/e2e-admin-audit.js",
+    "desktop:dev": "electron .",
+    "dist:win": "electron-builder --win",
+    "dist:mac": "electron-builder --mac",
+    "dist:linux": "electron-builder --linux"
   },
   "engines": {
     "node": ">=20.12.0"
@@ -26,5 +31,33 @@
     "esbuild": "^0.25.0",
     "otpauth": "9.4.1",
     "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.goride.app",
+    "productName": "GoRide",
+    "directories": {
+      "output": "dist-installers"
+    },
+    "files": [
+      "**/*",
+      "!dist-installers/**"
+    ],
+    "win": {
+      "target": ["nsis"],
+      "icon": "build-resources/icon.ico"
+    },
+    "mac": {
+      "target": ["dmg", "zip"],
+      "icon": "build-resources/icon.icns"
+    },
+    "linux": {
+      "target": ["AppImage", "deb"],
+      "category": "Utility",
+      "icon": "build-resources/icon.png"
+    }
   }
 }

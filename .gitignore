@@ -9,3 +9,5 @@ data/
 
 # Generated browser bundle for Neon Realtime
 public/realtime.js
+
+dist-installers/

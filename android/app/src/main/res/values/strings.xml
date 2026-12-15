@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GoRide</string>
+    <string name="title_activity_main">GoRide</string>
+    <string name="package_name">com.goride.app</string>
+    <string name="custom_url_scheme">com.goride.app</string>
+</resources>

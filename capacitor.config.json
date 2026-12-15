@@ -1,0 +1,9 @@
+{
+  "appId": "com.goride.app",
+  "appName": "GoRide",
+  "webDir": "www",
+  "server": {
+    "url": "https://go-ride-omega-red.vercel.app",
+    "cleartext": false
+  }
+}
